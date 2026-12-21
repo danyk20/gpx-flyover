@@ -100,7 +100,7 @@ cfg.camera)`; `shots = make_shot_list(F, fps, cfg.camera, heading, _hold_ranges(
    For each `f` in `todo`: `FrameRenderSpec(f, poses[f], st.point_index, st.lat, st.lon, marker_h[f],
    lighting_utc(st, lighting, tz, track.start_time), [st.active_photo] if st.active_photo is not None and
    st.photo_alpha > 0 else [])` → `r.render_frame(spec, frame_path(...))`; collect `RenderStats`; every 50 frames
-   update the manifest. Then the **repair pass**: re-render every frame whose `tiles_loaded` was False once; those
+   update the manifest. Then the **repair pass**: re-render every frame that was not `complete` (tiles still loading, or the camera moved) once; those
    still incomplete stay in `incomplete_frames` (warning with the count). Store `attribution()`, `webgl_info()` if the
    renderer has it, render stats, `lighting_mode_used`; `status="frames_done"`. Any exception while rendering →
    manifest saved in `finally`, then `PipelineError(f"rendering failed at frame {f}: {exc}")` from the original.

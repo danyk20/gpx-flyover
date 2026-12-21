@@ -6,7 +6,11 @@ Run the quick ones with: pytest tests/test_cesium_renderer.py -m "cesium and not
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import logging
+import math
+import struct
 import threading
 from pathlib import Path
 from typing import Any
@@ -350,3 +354,162 @@ def test_two_renderers_share_cache_dir_at_once(tmp_path: Path) -> None:
     assert not errors, errors
     for out in outputs:
         assert Image.open(out).size == (640, 360)
+
+
+# ---------------------------------------------------------------- camera pose and 3D Tiles regressions
+@pytest.mark.cesium
+def test_camera_stays_on_its_pose_below_the_surface(tmp_path: Path) -> None:
+    """Cesium's collision detection lifted a scripted camera above a surface it found (G5 google3d first frame)."""
+    renderer = _renderer("swisstopo", tmp_path)
+    track = make_track(n=61, dt=10.0, speed=3.0, lat0=LAT0, lon0=LON0)
+    with renderer:
+        surface = renderer.sample_heights(track.lat, track.lon)
+        renderer.load_scene(_scene(track, surface))
+        spec = _frame(track, surface, point_index=30)
+        ground = renderer.sample_heights(np.array([spec.pose.lat]), np.array([spec.pose.lon]))[0]
+        under = dataclasses.replace(spec, pose=dataclasses.replace(spec.pose, height_m=float(ground) - 40.0))
+        stats = renderer.render_frame(under, tmp_path / "under.jpg")
+        assert stats.tiles_loaded is True
+        assert stats.camera_moved is False
+        assert stats.complete
+
+
+def _enu_frame(lat_deg: float, lon_deg: float, height_m: float) -> list[float]:
+    """Column-major 4x4 east-north-up to ECEF transform (WGS84) for a 3D Tiles root."""
+    a, f = 6378137.0, 1 / 298.257223563
+    e2 = f * (2 - f)
+    lat, lon = math.radians(lat_deg), math.radians(lon_deg)
+    n = a / math.sqrt(1 - e2 * math.sin(lat) ** 2)
+    origin = [
+        (n + height_m) * math.cos(lat) * math.cos(lon),
+        (n + height_m) * math.cos(lat) * math.sin(lon),
+        (n * (1 - e2) + height_m) * math.sin(lat),
+    ]
+    east = [-math.sin(lon), math.cos(lon), 0.0]
+    north = [-math.sin(lat) * math.cos(lon), -math.sin(lat) * math.sin(lon), math.cos(lat)]
+    up = [math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)]
+    return [*east, 0.0, *north, 0.0, *up, 0.0, *origin, 1.0]
+
+
+def _glb_square(half_m: float, north_m: float, rgba: tuple[float, float, float, float]) -> bytes:
+    """Unlit double-sided square at height 0 in the tile frame, as glTF 2.0 binary (glTF y-up: x=east, z=-north)."""
+    z = -north_m
+    pos = np.array(
+        [[-half_m, 0, z + half_m], [half_m, 0, z + half_m], [half_m, 0, z - half_m], [-half_m, 0, z - half_m]],
+        dtype=np.float32,
+    )
+    idx = np.array([0, 1, 2, 0, 2, 3], dtype=np.uint16)
+    blob = pos.tobytes() + idx.tobytes()
+    gltf = {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_unlit"],
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+        "materials": [
+            {
+                "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 1.0},
+                "doubleSided": True,
+                "extensions": {"KHR_materials_unlit": {}},
+            }
+        ],
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": pos.nbytes, "target": 34962},
+            {"buffer": 0, "byteOffset": pos.nbytes, "byteLength": idx.nbytes, "target": 34963},
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 4,
+                "type": "VEC3",
+                "min": pos.min(axis=0).tolist(),
+                "max": pos.max(axis=0).tolist(),
+            },
+            {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"},
+        ],
+    }
+    text = json.dumps(gltf, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    blob += b"\0" * (-len(blob) % 4)
+    header = struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(text) + 8 + len(blob))
+    return header + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(blob), b"BIN\0") + blob
+
+
+def _coarse_parent_tileset(lat: float, lon: float, height_m: float) -> dict[str, bytes]:
+    """Files of a tileset shaped like the Google case: a coarse red parent whose box holds the camera, and one
+    child whose box lies outside the parent's, so Cesium cannot cull the parent by its children's bounds."""
+    tileset = {
+        "asset": {"version": "1.1"},
+        "geometricError": 2000,
+        "root": {
+            "transform": _enu_frame(lat, lon, height_m),
+            "boundingVolume": {"box": [0, 0, 0, 3000, 0, 0, 0, 3000, 0, 0, 0, 1000]},
+            "geometricError": 500,
+            "refine": "REPLACE",
+            "content": {"uri": "parent.glb"},
+            "children": [
+                {
+                    "boundingVolume": {"box": [0, -5000, 0, 300, 0, 0, 0, 300, 0, 0, 0, 100]},
+                    "geometricError": 0,
+                    "content": {"uri": "child.glb"},
+                }
+            ],
+        },
+    }
+    return {
+        "tileset.json": json.dumps(tileset).encode(),
+        "parent.glb": _glb_square(1500.0, 0.0, (1.0, 0.0, 0.0, 1.0)),
+        "child.glb": _glb_square(250.0, -5000.0, (0.0, 1.0, 0.0, 1.0)),
+    }
+
+
+def _red_share(path: Path) -> float:
+    rgb = np.asarray(Image.open(path).convert("RGB"), dtype=np.int16)
+    red = (rgb[..., 0] > 150) & (rgb[..., 1] < 90) & (rgb[..., 2] < 90)
+    return float(red.mean())
+
+
+@pytest.mark.cesium
+def test_coarse_parent_of_out_of_view_children_is_not_drawn(tmp_path: Path) -> None:
+    """Google 3D frames 1363-1370 (G5): Cesium drew a coarse parent tile over the terrain because none of its
+    children was in view. The camera sits inside the parent's box, its only child is behind the camera."""
+    renderer = _renderer("swisstopo", tmp_path)
+    track = make_track(n=61, dt=10.0, speed=3.0, lat0=LAT0, lon0=LON0)
+    tiles_lat, tiles_lon, tiles_h = LAT0 + 0.1, LON0, 500.0  # 11 km north of the track
+    files = _coarse_parent_tileset(tiles_lat, tiles_lon, tiles_h)
+    with renderer:
+        surface = renderer.sample_heights(track.lat, track.lon)
+        renderer.load_scene(_scene(track, surface))
+        page = renderer._require_page()
+        base = page.url.rsplit("/", 1)[0] + "/test-tiles/"
+        page.route(
+            base + "*",
+            lambda route: route.fulfill(status=200, body=files[route.request.url.rsplit("/", 1)[1]]),
+        )
+        spec = _frame(track, surface, point_index=30)
+        pose = CameraPose(
+            lat=tiles_lat,
+            lon=tiles_lon,
+            height_m=tiles_h + 300.0,
+            heading_deg=0.0,
+            pitch_deg=-40.0,
+            roll_deg=0.0,
+            fov_deg=60.0,
+            shot="chase",
+        )
+        spec = dataclasses.replace(spec, pose=pose)
+        shares = {}
+        for filter_on in (False, True):
+            loaded = page.evaluate(
+                "([u, on]) => window.gpxfly._loadTestTileset(u, on)", [base + "tileset.json", filter_on]
+            )
+            assert loaded["coarseParentFilter"] is True  # the pinned CesiumJS has the internals the filter needs
+            out = tmp_path / f"coarse-parent-filter-{filter_on}.jpg"
+            stats = renderer.render_frame(spec, out)
+            assert stats.tiles_loaded is True
+            shares[filter_on] = _red_share(out)
+    assert shares[False] > 0.2, shares  # without the filter Cesium draws the parent over the view
+    assert shares[True] < 0.001, shares

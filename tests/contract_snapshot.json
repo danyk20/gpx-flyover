@@ -656,13 +656,15 @@
       },
       "RenderStats": {
         "fields": {
+          "camera_moved": "bool",
           "index": "int",
           "iterations": "int",
           "tiles_loaded": "bool",
           "wall_ms": "float"
         },
         "methods": {
-          "__init__": "(self, index: 'int', wall_ms: 'float', iterations: 'int', tiles_loaded: 'bool') -> None"
+          "__init__": "(self, index: 'int', wall_ms: 'float', iterations: 'int', tiles_loaded: 'bool', camera_moved: 'bool' = False) -> None",
+          "complete": "property"
         }
       },
       "RigParams": {

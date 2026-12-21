@@ -342,6 +342,12 @@ class CesiumRenderer(Renderer):
             "cesiumVersion": str(info.get("cesiumVersion") or ""),
         }
         logger.info("WebGL renderer: %s (%s)", self._webgl["renderer"], self._webgl["vendor"])
+        if info.get("coarseParentFilter") is False:
+            logger.warning(
+                "CesiumJS %s lacks the 3D Tiles internals the coarse-tile filter needs; Google 3D frames may show "
+                "flat low-detail patches over the terrain",
+                self._webgl["cesiumVersion"] or "?",
+            )
         if "swiftshader" in self._webgl["renderer"].lower():
             logger.warning(
                 "WebGL runs in software (SwiftShader), frames will be very slow; "
@@ -507,13 +513,24 @@ class CesiumRenderer(Renderer):
             wall_ms=wall_ms,
             iterations=int(result["iterations"]),
             tiles_loaded=bool(result["tilesLoaded"]),
+            camera_moved=bool(result.get("cameraMoved", False)),
         )
         if not stats.tiles_loaded:
             logger.warning(
                 "frame %d: tiles still loading after %.0f ms; the frame may be blurry", spec.index, opts["timeoutMs"]
             )
+        if stats.camera_moved:
+            logger.warning(
+                "frame %d: the camera moved off its pose while tiles loaded; the frame is redone", spec.index
+            )
         self._frames_rendered += 1
-        logger.debug("frame %d rendered in %.0f ms (%d iterations)", spec.index, wall_ms, stats.iterations)
+        logger.debug(
+            "frame %d rendered in %.0f ms (%d iterations, %d coarse 3D tiles left out)",
+            spec.index,
+            wall_ms,
+            stats.iterations,
+            int(result.get("coarseTilesDropped") or 0),
+        )
         return stats
 
     def attribution(self) -> list[str]:

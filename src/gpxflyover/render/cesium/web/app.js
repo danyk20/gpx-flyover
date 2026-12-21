@@ -11,6 +11,8 @@
   const TILESET_TIMEOUT_MS = 60000;
   const SAMPLE_TIMEOUT_MS = 120000;
   const PUMP_INTERVAL_MS = 50;
+  const CAMERA_SHIFT_TOLERANCE_M = 0.01; // renderFrame: the camera must end where setCamera put it
+  const CAMERA_TURN_TOLERANCE_RAD = 1e-6;
   const FAIL_ALPHA = 0.35; // remaining track seen through terrain
   const TRAVELLED_FAIL_ALPHA = 0.5; // travelled track seen through trees and ridges
   const HALO_ALPHA = 0.35;
@@ -49,6 +51,9 @@
     pins: null, // BillboardCollection of photo pins (WP-17); billboard.id = photo id
     pinPoles: null, // PolylineCollection with the pin poles
     creditScale: 1,
+    coarseParentFilter: false, // the 3D Tiles traversal drops coarse parents of out-of-view children (google3d)
+    coarseFilterOn: true, // tests switch the filter off to show what it prevents
+    coarseTilesDropped: 0, // tiles the filter dropped in the latest traversal of state.tileset
   };
 
   // ------------------------------------------------------------------ small helpers
@@ -151,6 +156,10 @@
     viewer.resolutionScale = 1.0;
     viewer.clock.shouldAnimate = false;
     viewer.scene.screenSpaceCameraController.enableInputs = false;
+    // The camera is scripted. Collision detection still runs on every render and lifts the camera above any surface
+    // it finds at its position; while Google tiles load, that can be a coarse tile above the camera (it moved a
+    // first frame 152 m up in the middle of its wait loop).
+    viewer.scene.screenSpaceCameraController.enableCollisionDetection = false;
     viewer.scene.postProcessStages.fxaa.enabled = cfg.quality.fxaa;
     const globe = viewer.scene.globe;
     if (!globe) return;
@@ -236,6 +245,68 @@
     state.viewer.scene.primitives.add(tileset);
     tileset.maximumScreenSpaceError = cfg.quality.tilesetSse;
     state.tileset = tileset;
+    installCoarseParentFilter();
+  }
+
+  // ------------------------------------------------------------------ 3D Tiles: coarse parents
+  // With REPLACE refinement, CesiumJS draws a tile whose screen-space error is still too large when none of its
+  // children is in view (it has nothing to refine into). Google Photorealistic 3D Tiles have coarse parents whose
+  // geometry reaches outside their children's bounding volumes. With the camera inside such a parent's box, that
+  // low-detail mesh is drawn above the real surface of a neighbouring branch: a flat single-colour area that hides
+  // the terrain, the track and the labels (G5 demo frames 1363-1370). The tiles that do cover that ground are
+  // selected as well, so leaving such parents out of the selection leaves no hole.
+  function isCoarseParent(tile, maximumError) {
+    if (tile.refine !== Cesium.Cesium3DTileRefine.REPLACE) return false;
+    const children = tile.children;
+    if (children.length === 0 || !(tile._screenSpaceError > maximumError)) return false;
+    // Cesium refreshed the children's visibility in this traversal: it visits them before deciding not to refine.
+    for (let i = 0; i < children.length; i++) {
+      if (children[i]._visible) return false; // a parent waiting for visible children stays as the placeholder
+    }
+    return true;
+  }
+
+  function dropCoarseParents(tileset) {
+    const selected = tileset._selectedTiles;
+    const maximumError = tileset.memoryAdjustedScreenSpaceError;
+    let kept = 0;
+    for (let i = 0; i < selected.length; i++) {
+      if (!isCoarseParent(selected[i], maximumError)) selected[kept++] = selected[i];
+    }
+    const dropped = selected.length - kept;
+    selected.length = kept;
+    return dropped;
+  }
+
+  // Wraps the base traversal (the one Cesium uses unless skipLevelOfDetail is set) once per page; only
+  // state.tileset is filtered. Returns false when this Cesium build lacks the internals (Python warns).
+  function installCoarseParentFilter() {
+    if (state.coarseParentFilter) return true;
+    const traversal = Cesium.Cesium3DTilesetBaseTraversal;
+    if (!traversal || typeof traversal.selectTiles !== "function" || !Cesium.Cesium3DTileRefine) return false;
+    const selectTiles = traversal.selectTiles;
+    traversal.selectTiles = function (tileset, frameState) {
+      const ready = selectTiles.call(this, tileset, frameState);
+      if (tileset === state.tileset && state.coarseFilterOn && Array.isArray(tileset._selectedTiles)) {
+        state.coarseTilesDropped = dropCoarseParents(tileset);
+      }
+      return ready;
+    };
+    state.coarseParentFilter = true;
+    return true;
+  }
+
+  // Test hook: replace the scene with the 3D tileset at url and no globe, as google3d has.
+  async function loadTestTileset(url, filterOn) {
+    const viewer = requireViewer();
+    if (viewer.scene.globe) viewer.scene.globe.show = false;
+    if (state.tileset) viewer.scene.primitives.remove(state.tileset);
+    const tileset = await Cesium.Cesium3DTileset.fromUrl(url);
+    viewer.scene.primitives.add(tileset);
+    tileset.maximumScreenSpaceError = state.cfg.quality.tilesetSse;
+    state.tileset = tileset;
+    state.coarseFilterOn = filterOn !== false;
+    return { ok: true, coarseParentFilter: installCoarseParentFilter() };
   }
 
   async function init(cfg) {
@@ -254,6 +325,7 @@
       cesiumVersion: Cesium.VERSION,
       webgl: webglInfo(state.viewer),
       provider: cfg.provider,
+      coarseParentFilter: cfg.provider === "google3d" ? state.coarseParentFilter : null,
     };
   }
 
@@ -577,6 +649,17 @@
     });
   }
 
+  function cameraPose(camera) {
+    return { position: Cesium.Cartesian3.clone(camera.positionWC), direction: Cesium.Cartesian3.clone(camera.directionWC) };
+  }
+
+  // Nothing may move the camera between setCamera and the screenshot; a frame that moved is rendered again.
+  function cameraMovedFrom(pose, camera) {
+    const shift = Cesium.Cartesian3.distance(pose.position, camera.positionWC);
+    const turn = Cesium.Cartesian3.angleBetween(pose.direction, camera.directionWC);
+    return shift > CAMERA_SHIFT_TOLERANCE_M || turn > CAMERA_TURN_TOLERANCE_RAD;
+  }
+
   function setTime(utc) {
     if (!utc) return;
     requireViewer().clock.currentTime = Cesium.JulianDate.fromIso8601(utc);
@@ -593,9 +676,11 @@
     const viewer = requireViewer();
     const t0 = performance.now();
     setCamera(f.camera);
+    const pose = cameraPose(viewer.camera);
     setProgress(f.progressIndex, f.marker);
     setTime(f.utc);
     setPhotoPins(f.visiblePhotos || []);
+    state.coarseTilesDropped = 0;
     let stable = 0;
     let iterations = 0;
     for (;;) {
@@ -611,6 +696,8 @@
       iterations,
       tilesLoaded: stable >= o.stableIterations,
       ms: performance.now() - t0,
+      cameraMoved: cameraMovedFrom(pose, viewer.camera),
+      coarseTilesDropped: state.coarseTilesDropped,
     };
   }
 
@@ -694,6 +781,14 @@
     };
   }
 
-  window.gpxfly = { init, sampleHeights, loadScene, renderFrame, credits, _lightingState: lightingState };
+  window.gpxfly = {
+    init,
+    sampleHeights,
+    loadScene,
+    renderFrame,
+    credits,
+    _lightingState: lightingState,
+    _loadTestTileset: loadTestTileset,
+  };
   window.gpxflyReady = true;
 })();

@@ -61,16 +61,24 @@ class CountingRenderer(FakeRenderer):
     """FakeRenderer that counts opens and renders, and can mark frames as having incomplete tiles.
 
     incomplete: frame index -> how many of its renders report tiles_loaded=False.
+    moved: frame index -> how many of its renders report camera_moved=True.
     fail_on: frame index whose render raises RuntimeError.
     """
 
     def __init__(
-        self, width: int, height: int, *, incomplete: dict[int, int] | None = None, fail_on: int | None = None
+        self,
+        width: int,
+        height: int,
+        *,
+        incomplete: dict[int, int] | None = None,
+        moved: dict[int, int] | None = None,
+        fail_on: int | None = None,
     ):
         super().__init__(width, height)
         self.opens = 0
         self.rendered: list[int] = []
         self.incomplete_left = dict(incomplete or {})
+        self.moved_left = dict(moved or {})
         self.fail_on = fail_on
 
     def open(self) -> None:
@@ -85,6 +93,9 @@ class CountingRenderer(FakeRenderer):
         if self.incomplete_left.get(spec.index, 0) > 0:
             self.incomplete_left[spec.index] -= 1
             stats.tiles_loaded = False
+        if self.moved_left.get(spec.index, 0) > 0:
+            self.moved_left[spec.index] -= 1
+            stats.camera_moved = True
         return stats
 
 
@@ -300,6 +311,16 @@ def test_repair_rerenders_incomplete_frame_once(tmp_path: Path) -> None:
     paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
     assert read_manifest(paths)["incomplete_frames"] == []
     assert "repair" in stages
+
+
+def test_repair_rerenders_frame_whose_camera_moved(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    out = tmp_path / "flyover.mp4"
+    renderer = CountingRenderer(640, 360, moved={5: 1})
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert renderer.rendered.count(5) == 2
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    assert read_manifest(paths)["incomplete_frames"] == []
 
 
 def test_repair_always_incomplete_is_kept_and_retried_on_resume(tmp_path: Path) -> None:

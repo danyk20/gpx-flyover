@@ -134,6 +134,10 @@ def test_camera_and_render_types_construct() -> None:
     assert spec.visible_photos == []
     stats = RenderStats(index=0, wall_ms=1.0, iterations=1, tiles_loaded=True)
     assert stats.tiles_loaded
+    assert stats.camera_moved is False
+    assert stats.complete
+    assert not RenderStats(index=0, wall_ms=1.0, iterations=1, tiles_loaded=False).complete
+    assert not RenderStats(index=0, wall_ms=1.0, iterations=1, tiles_loaded=True, camera_moved=True).complete
     scene = SceneSpec(
         lat=np.zeros(2),
         lon=np.zeros(2),

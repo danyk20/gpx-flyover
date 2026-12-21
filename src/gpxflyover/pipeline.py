@@ -740,7 +740,7 @@ def _render_frames(
                     _frame_spec(prepared, f, poses, marker_h, lighting), frame_path(paths, f, ext)
                 )
                 stats.append(stat)
-                if stat.tiles_loaded:
+                if stat.complete:
                     incomplete.discard(f)
                 else:
                     incomplete.add(f)
@@ -755,7 +755,7 @@ def _render_frames(
                     _frame_spec(prepared, f, poses, marker_h, lighting), frame_path(paths, f, ext)
                 )
                 stats.append(stat)
-                if stat.tiles_loaded:
+                if stat.complete:
                     incomplete.discard(f)
                 _progress(on_progress, "repair", k, len(repair_needed))
 

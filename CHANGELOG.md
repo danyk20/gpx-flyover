@@ -69,3 +69,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Track colours: nearly constant values (route-planner timestamps, a steady heart rate, flat ground) no longer turn
   measurement noise into a rainbow; each colour mode has a minimum span.
 - Photos left out because they are less than `photos.min_gap_s` apart in the video are now reported.
+- `google3d`: no more frames where a flat, single-colour surface covers the ground and hides the track and labels.
+  With the camera inside the bounding box of a coarse Google tile whose children were all out of view, CesiumJS
+  drew that coarse tile, and its low-detail mesh lay above the real surface. The renderer now leaves such tiles out
+  of each frame; the detailed tiles that cover the ground are drawn as before.
+- The camera stays where the camera plan puts it. CesiumJS's collision detection moved it (by 152 m in one
+  `google3d` frame) when a coarse tile that was still loading reported a surface above it. A frame whose camera
+  moved anyway is now rendered again in the repair pass.

@@ -58,7 +58,10 @@ Secrets in logs: console messages and any logged URL go through a redaction help
 
 ## 3. JavaScript API (`window.gpxfly`)
 
-### `init(cfg) → Promise<{ok, cesiumVersion, webgl: {vendor, renderer}, provider}>`
+### `init(cfg) → Promise<{ok, cesiumVersion, webgl: {vendor, renderer}, provider, coarseParentFilter}>`
+
+`coarseParentFilter` is `true` when the google3d coarse-tile filter (§9, 12) is installed, `false` when this Cesium
+build lacks the internals it needs (Python then warns), and `null` for the other providers.
 
 ```json
 {
@@ -93,7 +96,11 @@ Throws on failure (Python wraps it in `ProviderError`).
 ```
 WP-06 implements `track` only; WP-17 adds `labels` and `photos` (WP-06 ignores those keys).
 
-### `renderFrame(frame, opts) → Promise<{ok, iterations, tilesLoaded, ms}>`
+### `renderFrame(frame, opts) → Promise<{ok, iterations, tilesLoaded, ms, cameraMoved, coarseTilesDropped}>`
+
+`cameraMoved` is true when the camera ended the wait loop away from the pose `setCamera` gave it (more than 1 cm or
+1 µrad); Python treats such a frame as incomplete and renders it again. `coarseTilesDropped` is the number of tiles
+the coarse-tile filter left out of the last traversal (debug log only).
 ```json
 frame = {"index": 12,
          "camera": {"lon": 8.44, "lat": 47.36, "h": 980.0, "heading": 35.0, "pitch": -32.0, "roll": 0, "fov": 60},
@@ -274,3 +281,13 @@ video never shows. So:
     25 → 55 MB). The renderer watches it and recycles the page when it gets too big (WP-06).
 11. Never log `cfg.ionToken` or `cfg.googleKey`, and never log a URL or console line unredacted: Google request URLs
     carry `key=` (§2).
+12. With REPLACE refinement, CesiumJS draws a tile whose screen-space error is too large when none of its children
+    is visible. Google Photorealistic 3D Tiles have coarse parents with geometry outside their children's bounding
+    volumes; with the camera inside such a parent's box, its low-detail mesh covered the real surface (flat colour,
+    track drawn as hidden, labels gone; G5 demo frames 1363-1370). `installCoarseParentFilter` wraps
+    `Cesium3DTilesetBaseTraversal.selectTiles` and removes those tiles from `state.tileset`'s selection. It relies
+    on Cesium internals (`_selectedTiles`, `_screenSpaceError`, `_visible`): re-run
+    `test_coarse_parent_of_out_of_view_children_is_not_drawn` after every Cesium upgrade.
+13. `screenSpaceCameraController.enableCollisionDetection` stays false. With it on, Cesium lifts the camera above
+    whatever surface it finds at its position on every render, even with inputs disabled, so a tile still loading
+    could move a scripted camera in the middle of the wait loop.

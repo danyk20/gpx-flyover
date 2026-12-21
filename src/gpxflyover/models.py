@@ -232,3 +232,9 @@ class RenderStats:
     wall_ms: float
     iterations: int
     tiles_loaded: bool  # False -> wait loop timed out (frame may be blurry)
+    camera_moved: bool = False  # True -> something moved the camera off its pose before the screenshot
+
+    @property
+    def complete(self) -> bool:
+        """The frame shows its pose with all tiles loaded; incomplete frames are rendered again (repair)."""
+        return self.tiles_loaded and not self.camera_moved
