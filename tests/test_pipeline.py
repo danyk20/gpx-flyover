@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,18 +13,23 @@ import pytest
 from conftest import make_metrics, make_track
 from PIL import Image
 
+import gpxflyover.pipeline as pipeline_mod
 from gpxflyover.camera.planner import path_heading
 from gpxflyover.config import LightingConfig, load_config
 from gpxflyover.frames import build_frame_states
-from gpxflyover.models import FrameRenderSpec, Phase, RenderStats
+from gpxflyover.geo import haversine_m
+from gpxflyover.io.gpx_reader import read_gpx
+from gpxflyover.models import FrameRenderSpec, Phase, Photo, PlaceLabel, RenderStats
 from gpxflyover.pipeline import (
     PipelineError,
     Prepared,
     _camera_poses,
+    _canopy_smoothed,
     _effective_lighting,
     _hold_ranges,
     _moving_mask,
     _solar_elevation_deg,
+    build_scene,
     lighting_utc,
     prepare,
     recompose,
@@ -33,7 +39,7 @@ from gpxflyover.pipeline import (
 from gpxflyover.render.fake import FakeRenderer, default_height_fn
 from gpxflyover.timeline import build_timeline
 from gpxflyover.video.encoder import probe_video
-from gpxflyover.workdir import frame_path, read_manifest, run_paths, scene_hash
+from gpxflyover.workdir import frame_path, read_manifest, run_paths, scene_hash, write_manifest
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "climb_loop.gpx"
 STAGE_ORDER = ["prepare", "scene", "camera", "render", "repair", "compose"]
@@ -439,3 +445,312 @@ def test_demo_prepare_and_camera_plan(demo_gpx: Path) -> None:
     lon = np.array([p.lon for p in poses])
     assert np.all(np.isfinite(heights))
     assert np.all(heights - default_height_fn(lat, lon) >= cfg.camera.min_clearance_m - 0.5)
+
+
+# ---------------------------------------------------------------- place labels vs. resumed frames (WP-20d)
+EMPTY_LABELS_DIGEST = hashlib.sha256(b"[]").hexdigest()
+
+
+def _labels_near_track() -> list[PlaceLabel]:
+    points = read_gpx(FIXTURE).points
+    start, end = points[0], points[len(points) // 2]  # the loop returns to its start
+    return [
+        PlaceLabel("Alpha Peak", "peak", float(start.lat), float(start.lon), 1000.0, 2.0),
+        PlaceLabel("Beta Col", "saddle", float(end.lat), float(end.lon), None, 1.0),
+    ]
+
+
+def _label_store(monkeypatch: pytest.MonkeyPatch, labels: list[PlaceLabel]) -> list[int]:
+    """Replace the Overpass fetch; the list is read at each call, so tests can change it between renders.
+
+    Returns the call log: one entry per fetch call.
+    """
+    calls: list[int] = []
+
+    def fake_fetch(area, kinds, overpass_url, cache_dir):  # noqa: ARG001
+        calls.append(len(labels))
+        return list(labels)
+
+    monkeypatch.setattr(pipeline_mod, "fetch_osm_labels", fake_fetch)
+    return calls
+
+
+class SceneRecordingRenderer(CountingRenderer):
+    """CountingRenderer that keeps the label names of the scene it was given."""
+
+    def __init__(self, width: int, height: int):
+        super().__init__(width, height)
+        self.scene_labels: list[str] | None = None
+
+    def load_scene(self, scene) -> None:
+        self.scene_labels = [lab.name for lab in scene.labels]
+        super().load_scene(scene)
+
+
+def test_labels_change_rerenders_all_frames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _cfg(tmp_path, labels={"enabled": True})
+    out = tmp_path / "flyover.mp4"
+    labels: list[PlaceLabel] = []
+    _label_store(monkeypatch, labels)
+
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    assert read_manifest(paths)["labels_count"] == 0
+    assert read_manifest(paths)["labels_digest"] == EMPTY_LABELS_DIGEST
+    camera_before = json.loads(paths.camera_path.read_text(encoding="utf-8"))
+
+    labels[:] = _labels_near_track()
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert sorted(renderer.rendered) == list(range(40))
+    manifest = read_manifest(paths)
+    assert manifest["labels_count"] == 2
+    assert manifest["status"] == "encoded"
+    assert json.loads(paths.camera_path.read_text(encoding="utf-8")) == camera_before
+
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert renderer.opens == 0
+    assert renderer.rendered == []
+
+
+def test_manifest_without_labels_digest_is_not_rerendered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _cfg(tmp_path, labels={"enabled": True})
+    out = tmp_path / "flyover.mp4"
+    labels: list[PlaceLabel] = []
+    _label_store(monkeypatch, labels)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    manifest = read_manifest(paths)
+    del manifest["labels_digest"]
+    write_manifest(paths, manifest)
+
+    labels[:] = _labels_near_track()
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert renderer.opens == 0
+    assert renderer.rendered == []
+
+
+def test_labels_disabled_records_empty_digest_and_reruns_open_no_renderer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path)  # labels disabled by the helper
+    out = tmp_path / "flyover.mp4"
+
+    def must_not_fetch(*args, **kwargs):  # noqa: ARG001
+        raise AssertionError("labels disabled: Overpass must not be queried")
+
+    monkeypatch.setattr(pipeline_mod, "fetch_osm_labels", must_not_fetch)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    manifest = read_manifest(paths)
+    assert manifest["labels_digest"] == EMPTY_LABELS_DIGEST
+    assert manifest["labels_count"] == 0
+
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert renderer.opens == 0
+    assert renderer.rendered == []
+
+
+def test_labelled_run_rerun_without_overpass_fetches_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _cfg(tmp_path, labels={"enabled": True})
+    out = tmp_path / "flyover.mp4"
+    labels = _labels_near_track()
+    _label_store(monkeypatch, labels)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+
+    labels.clear()  # Overpass now answers with nothing
+    calls = _label_store(monkeypatch, labels)
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert calls == []
+    assert renderer.opens == 0
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    assert read_manifest(paths)["labels_count"] == 2
+
+
+def test_interrupted_labelled_run_resumes_with_stored_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _cfg(tmp_path, labels={"enabled": True})
+    out = tmp_path / "flyover.mp4"
+    labels = _labels_near_track()
+    _label_store(monkeypatch, labels)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    deleted = [2, 7, 11]
+    for i in deleted:
+        frame_path(paths, i).unlink()
+
+    labels.clear()
+    calls = _label_store(monkeypatch, labels)
+    renderer = SceneRecordingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert calls == []
+    assert sorted(renderer.rendered) == deleted
+    assert renderer.scene_labels == ["Alpha Peak", "Beta Col"]
+
+
+def test_empty_first_fetch_then_labels_rerenders_and_stores_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _cfg(tmp_path, labels={"enabled": True})
+    out = tmp_path / "flyover.mp4"
+    labels: list[PlaceLabel] = []
+    _label_store(monkeypatch, labels)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+
+    labels[:] = _labels_near_track()
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer))
+    assert sorted(renderer.rendered) == list(range(40))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    stored = json.loads((paths.root / "labels.json").read_text(encoding="utf-8"))
+    assert [row["name"] for row in stored] == ["Alpha Peak", "Beta Col"]
+    assert read_manifest(paths)["labels_count"] == 2
+
+
+def test_resume_false_deletes_labels_and_fetches_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _cfg(tmp_path, labels={"enabled": True})
+    out = tmp_path / "flyover.mp4"
+    labels = _labels_near_track()
+    _label_store(monkeypatch, labels)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+
+    labels.clear()
+    calls = _label_store(monkeypatch, labels)
+    renderer = CountingRenderer(640, 360)
+    render(FIXTURE, out, cfg, renderer_factory=_factory(renderer), resume=False)
+    assert calls == [0]
+    assert sorted(renderer.rendered) == list(range(40))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    assert json.loads((paths.root / "labels.json").read_text(encoding="utf-8")) == []
+    assert read_manifest(paths)["labels_count"] == 0
+
+
+# ---------------------------------------------------------------- google3d canopy smoothing (WP-20d fix-up)
+def _along_m(track) -> np.ndarray:
+    step = haversine_m(track.lat[:-1], track.lon[:-1], track.lat[1:], track.lon[1:])
+    return np.concatenate(([0.0], np.cumsum(step)))
+
+
+def _canopy_profile(track) -> np.ndarray:
+    """Ground at 500 m; between 100 and 400 m every other point is a tree crown at 525 m."""
+    along = _along_m(track)
+    heights = np.full(track.lat.size, 500.0)
+    canopy = (along >= 100.0) & (along <= 400.0)
+    heights[canopy & (np.arange(heights.size) % 2 == 0)] = 525.0
+    return heights
+
+
+def test_canopy_smoothing_fills_gaps_and_keeps_ground() -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)  # 600 m straight, a point every 5 m
+    along = _along_m(track)
+    assert along[-1] == pytest.approx(600.0, rel=1e-3)
+    out = _canopy_smoothed(_canopy_profile(track), track.lat, track.lon, track.segment)
+
+    canopy = np.flatnonzero((along >= 150.0) & (along <= 350.0))
+    assert np.all(np.abs(out[canopy] - 525.0) < 1.0)
+    assert np.all(np.abs(np.diff(out[canopy])) < 1.0)
+    ground = (along <= 60.0) | (along >= 460.0)
+    assert np.all(np.abs(out[ground] - 500.0) < 1.0)
+    assert out.min() >= 499.5
+
+
+def test_build_scene_smooths_only_for_google3d(tmp_path: Path) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    profile = _canopy_profile(track)
+    prepared = _prepared_from_track(track)
+
+    class ProfileRenderer(FakeRenderer):
+        def sample_heights(self, lat, lon):  # noqa: ARG002
+            return profile.copy()
+
+    renderer = ProfileRenderer(640, 360)
+    cfg = _cfg(tmp_path, renderer={"provider": "google3d"})
+    offset = cfg.renderer.track_offset_m
+    scene = build_scene(prepared, renderer, cfg)
+    smoothed = _canopy_smoothed(profile, track.lat, track.lon, track.segment)
+    np.testing.assert_allclose(scene.height_m, smoothed + offset)
+    assert np.max(np.abs(scene.height_m - offset - profile)) > 5.0  # the canopy was actually smoothed
+
+    cfg_sw = _cfg(tmp_path, renderer={"provider": "swisstopo"})
+    scene_sw = build_scene(prepared, renderer, cfg_sw)
+    np.testing.assert_allclose(scene_sw.height_m, profile + cfg_sw.renderer.track_offset_m)
+
+
+def test_canopy_smoothing_keeps_segments_independent() -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    track.segment[60:] = 1
+    heights = np.full(121, 500.0)
+    heights[:60] = 525.0  # segment 0 is a canopy plateau, segment 1 is bare ground
+    out = _canopy_smoothed(heights, track.lat, track.lon, track.segment)
+    np.testing.assert_allclose(out[:60], 525.0, atol=1e-9)
+    np.testing.assert_allclose(out[60:], 500.0, atol=1e-9)
+
+
+def test_canopy_smoothing_keeps_nan_and_does_not_spread_it() -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    heights = _canopy_profile(track)
+    heights[[30, 31]] = np.nan
+    out = _canopy_smoothed(heights, track.lat, track.lon, track.segment)
+    assert np.isnan(out[[30, 31]]).all()
+    others = np.setdiff1d(np.arange(out.size), [30, 31])
+    assert np.isfinite(out[others]).all()
+    assert np.all((out[others] >= 499.5) & (out[others] <= 525.5))
+
+
+# ---------------------------------------------------------------- skipped photos are reported (WP-20d fix-up)
+def _matched_photos(track_times_s: list[float]) -> list[Photo]:
+    return [
+        Photo(
+            path=Path(f"photo{i}.jpg"),
+            taken_utc=None,
+            lat=None,
+            lon=None,
+            track_time_s=t,
+            point_index=0,
+            match="time",
+            width=400,
+            height=200,
+        )
+        for i, t in enumerate(track_times_s)
+    ]
+
+
+def _prepare_with_matched_photos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times_fraction: list[float], duration_s: float
+) -> Prepared:
+    track_total = float(prepare(FIXTURE, _cfg(tmp_path)).track.t[-1])
+    monkeypatch.setattr(pipeline_mod, "find_photos", lambda folder: [Path(f"photo{i}.jpg") for i in range(3)])
+    monkeypatch.setattr(pipeline_mod, "read_photo_meta", lambda path: None)
+    monkeypatch.setattr(
+        pipeline_mod,
+        "match_photos",
+        lambda metas, track, tz, pcfg: _matched_photos([f * track_total for f in times_fraction]),
+    )
+    folder = tmp_path / "photos"
+    folder.mkdir(exist_ok=True)
+    cfg = _cfg(tmp_path, video={"duration_s": duration_s}, photos={"folder": str(folder), "hold_s": 0.0})
+    return prepare(FIXTURE, cfg)
+
+
+def test_prepare_logs_skipped_photos_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # min gap = 6 s of a 20 s video = 0.3 of the track; the middle photo is 0.1 after the first one
+    with caplog.at_level("INFO", logger="gpxflyover.pipeline"):
+        prepared = _prepare_with_matched_photos(tmp_path, monkeypatch, [0.2, 0.3, 0.8], duration_s=20.0)
+    assert len(prepared.photos) == 2
+    records = [r for r in caplog.records if "photos skipped" in r.getMessage()]
+    assert len(records) == 1
+    assert "1 of 3 photos skipped" in records[0].getMessage()
+
+
+def test_prepare_logs_nothing_when_all_photos_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("INFO", logger="gpxflyover.pipeline"):
+        prepared = _prepare_with_matched_photos(tmp_path, monkeypatch, [0.2, 0.3, 0.8], duration_s=600.0)
+    assert len(prepared.photos) == 3
+    assert not [r for r in caplog.records if "photos skipped" in r.getMessage()]

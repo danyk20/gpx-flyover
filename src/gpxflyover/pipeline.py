@@ -7,6 +7,7 @@ Every progress callback is ``on_progress(stage, done, total)``; stages in order:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -14,7 +15,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, tzinfo
 from datetime import time as dt_time
@@ -23,6 +24,7 @@ from typing import Any
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d
 
 from gpxflyover.camera.director import make_shot_list
 from gpxflyover.camera.planner import path_heading, plan_camera
@@ -31,7 +33,7 @@ from gpxflyover.enrich.osm_labels import fetch_osm_labels, select_labels
 from gpxflyover.enrich.photos import find_photos, make_holds, match_photos, read_photo_meta, thin_photos
 from gpxflyover.enrich.timezone import resolve_timezone
 from gpxflyover.frames import build_frame_states
-from gpxflyover.geo import bbox
+from gpxflyover.geo import bbox, haversine_m
 from gpxflyover.hud.compositor import HudCompositor, build_hud_context, compose_frames
 from gpxflyover.hud.layouts import layout_for
 from gpxflyover.hud.theme import track_colors
@@ -76,6 +78,9 @@ _REFERENCE_DATE = date(2025, 6, 21)  # local date for fixed lighting without a s
 _CHECKPOINT_EVERY = 50  # rendered frames between manifest checkpoints
 _MOVING_SPEED_MPS = 0.5
 _MAX_WORKERS = 4
+_CANOPY_WINDOW_M = 30.0  # closing window: fills tree-canopy gaps narrower than this (google3d heights)
+_CANOPY_SIGMA_M = 6.0  # gaussian smoothing of the closed profile (google3d heights)
+_CANOPY_GRID_M = 0.25  # resampling step along the track; a 1 m grid undershoots sample peaks by up to ~1.3 m
 
 _ProgressFn = Callable[[str, int, int], None] | None
 
@@ -125,7 +130,15 @@ def prepare(gpx_path: Path, cfg: AppConfig, *, fetch_labels: bool = True) -> Pre
         hold_s = cfg.photos.hold_s
         movement_s = max(1.0, duration_s - len(photos) * hold_s)
         min_gap_track_s = cfg.photos.min_gap_s * float(track.t[-1]) / movement_s
+        matched = len(photos)
         photos = thin_photos(photos, min_gap_track_s)
+        if len(photos) < matched:
+            logger.info(
+                "%d of %d photos skipped: less than photos.min_gap_s (%.0f s of video) after the previous photo card",
+                matched - len(photos),
+                matched,
+                cfg.photos.min_gap_s,
+            )
         while photos and len(photos) * hold_s > 0.5 * duration_s:
             photos = photos[::2]
             logger.warning("too many photo holds for %.0f s of video; keeping %d photos", duration_s, len(photos))
@@ -194,10 +207,56 @@ def lighting_utc(
 
 
 # ---------------------------------------------------------------- scene and renderer
+def _canopy_smoothed(heights: np.ndarray, lat: np.ndarray, lon: np.ndarray, segment: np.ndarray) -> np.ndarray:
+    """Smooth surface heights (m) of a track per segment so tree canopy does not zigzag the track line.
+
+    Each segment is resampled onto a ``_CANOPY_GRID_M`` grid along its track (haversine distance), closed with a
+    ``_CANOPY_WINDOW_M`` morphological closing (fills dips narrower than the window), smoothed with a gaussian of
+    ``_CANOPY_SIGMA_M``, and interpolated back. Segments with fewer than 3 points or zero length are unchanged. NaN
+    samples stay NaN and only finite samples take part in the filtering.
+    """
+    out = np.array(heights, dtype=np.float64, copy=True)
+    lat_a = np.asarray(lat, dtype=np.float64)
+    lon_a = np.asarray(lon, dtype=np.float64)
+    seg = np.asarray(segment)
+    for sid in np.unique(seg):
+        idx = np.flatnonzero(seg == sid)
+        if idx.size < 3:
+            continue
+        step = haversine_m(lat_a[idx[:-1]], lon_a[idx[:-1]], lat_a[idx[1:]], lon_a[idx[1:]])
+        along = np.concatenate(([0.0], np.cumsum(step)))
+        total = float(along[-1])
+        h = out[idx]
+        finite = np.isfinite(h)
+        if not total > 0.0 or finite.sum() < 2:
+            continue
+        n_grid = int(np.ceil(total / _CANOPY_GRID_M)) + 1
+        grid = np.linspace(0.0, total, n_grid)
+        grid_m = total / (n_grid - 1)
+        grid_h = np.interp(grid, along[finite], h[finite])
+        size = max(1, round(_CANOPY_WINDOW_M / grid_m))
+        closed = minimum_filter1d(maximum_filter1d(grid_h, size=size, mode="nearest"), size=size, mode="nearest")
+        smooth = gaussian_filter1d(closed, sigma=_CANOPY_SIGMA_M / grid_m, mode="nearest")
+        result = np.full(idx.size, np.nan, dtype=np.float64)
+        result[finite] = np.interp(along[finite], grid, smooth)
+        out[idx] = result
+    return out
+
+
 def build_scene(prepared: Prepared, renderer: Renderer, cfg: AppConfig) -> SceneSpec:
-    """Scene payload; heights come only from renderer.sample_heights (renderer height frame)."""
+    """Scene payload; heights come only from renderer.sample_heights (renderer height frame).
+
+    For google3d the sampled surface (which includes tree crowns and buildings) is canopy-smoothed first.
+    """
     track = prepared.track
     surface = np.asarray(renderer.sample_heights(track.lat, track.lon), dtype=np.float64)
+    if cfg.renderer.provider == "google3d":
+        smoothed = _canopy_smoothed(surface, track.lat, track.lon, track.segment)
+        change = np.abs(smoothed - surface)
+        change = change[np.isfinite(change)]
+        if change.size:
+            logger.debug("canopy smoothing changed track heights by up to %.2f m", float(change.max()))
+        surface = smoothed
     labels = list(prepared.labels)
     label_heights = None
     if labels:
@@ -268,7 +327,7 @@ def _json_default(value: Any) -> Any:
     return str(value)
 
 
-def _write_json_atomic(path: Path, document: dict[str, Any]) -> None:
+def _write_json_atomic(path: Path, document: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     try:
@@ -437,6 +496,37 @@ def _compose_and_encode(
     return out_path
 
 
+def _labels_digest(labels: Sequence[PlaceLabel]) -> str:
+    """sha256 hex of a canonical JSON list of (name, kind, lat, lon rounded to 6 decimals), in the given order."""
+    rows = [[lab.name, lab.kind, round(lab.lat, 6), round(lab.lon, 6)] for lab in labels]
+    blob = json.dumps(rows, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _labels_path(paths: RunPaths) -> Path:
+    return paths.root / "labels.json"
+
+
+def _read_stored_labels(paths: RunPaths) -> list[PlaceLabel]:
+    """Labels pinned by labels.json in the run directory; [] when missing, unreadable or empty (fetch again)."""
+    if not _labels_path(paths).is_file():
+        return []
+    try:
+        data = json.loads(_labels_path(paths).read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError("expected a JSON list")
+        return [PlaceLabel(**row) for row in data]
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning("ignoring unreadable place labels %s: %s", _labels_path(paths), exc)
+        return []
+
+
+def _delete_frame_files(paths: RunPaths) -> None:
+    for old in paths.frames_dir.glob("*"):
+        if old.is_file():
+            old.unlink()
+
+
 def _record_output(manifest: dict[str, Any], out_path: Path) -> None:
     outputs = [o for o in manifest.get("outputs", []) if o != str(out_path)]
     manifest["outputs"] = [*outputs, str(out_path)]
@@ -505,20 +595,37 @@ def _render_run(
     width, height = size
     ext = cfg.video.frame_ext
     _progress(on_progress, "prepare", 0, 1)
-    prepared = prepare(gpx_path, cfg)
+    stored = _read_stored_labels(paths) if resume else []
+    if stored:
+        # Reuse the labels the frames were rendered with: no Overpass request, so an outage cannot change the frames.
+        prepared = prepare(gpx_path, cfg, fetch_labels=False)
+        prepared.labels = stored
+        logger.info("using the %d place labels stored with the frames (no Overpass request)", len(stored))
+    else:
+        prepared = prepare(gpx_path, cfg)
     _progress(on_progress, "prepare", 1, 1)
     n_frames = prepared.timeline.n_frames
     _check_provider(cfg, prepared)
     lighting = _effective_lighting(cfg.lighting, prepared)
 
     if not resume:
-        for old in paths.frames_dir.glob("*"):
-            if old.is_file():
-                old.unlink()
+        _delete_frame_files(paths)
         paths.camera_path.unlink(missing_ok=True)
+        _labels_path(paths).unlink(missing_ok=True)
         paths.manifest_path.unlink(missing_ok=True)
 
+    labels_digest = _labels_digest(prepared.labels)
     prior = read_manifest(paths)
+    if "labels_digest" in prior and prior["labels_digest"] != labels_digest:
+        # Frames drawn with other labels must not survive; camera.json stays (labels do not change the camera plan).
+        logger.info(
+            "place labels changed since the frames were rendered (%s → %d labels); rendering all frames again",
+            prior.get("labels_count", "?"),
+            len(prepared.labels),
+        )
+        _delete_frame_files(paths)
+        prior = {**prior, "incomplete_frames": []}
+    _write_json_atomic(_labels_path(paths), [asdict(lab) for lab in prepared.labels])
     prior_incomplete = {int(i) for i in prior.get("incomplete_frames", []) if 0 <= int(i) < n_frames}
     todo = sorted(set(missing_frames(paths, n_frames, ext)) | prior_incomplete)
 
@@ -540,6 +647,8 @@ def _render_run(
             "status": "rendering",
             "incomplete_frames": sorted(prior_incomplete),
             "lighting_mode_used": lighting.mode,
+            "labels_digest": labels_digest,
+            "labels_count": len(prepared.labels),
         }
     )
     for key, default in (
