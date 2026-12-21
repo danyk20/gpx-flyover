@@ -11,6 +11,7 @@ import dataclasses
 import importlib
 import inspect
 import json
+import logging
 import sys
 from enum import Enum
 from pathlib import Path
@@ -131,6 +132,8 @@ def snapshot_module(modname: str) -> dict[str, Any]:
     module = importlib.import_module(modname)
     constants, classes, functions = _top_level_names(_module_file(modname))
     out: dict[str, Any] = {}
+    # module loggers (logging.getLogger(__name__), required by the agent protocol) are not part of the contract
+    constants = [name for name in constants if not isinstance(getattr(module, name), logging.Logger)]
     if constants:
         out["constants"] = {name: type(getattr(module, name)).__name__ for name in constants}
     if functions:
