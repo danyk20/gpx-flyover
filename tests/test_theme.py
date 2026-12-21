@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 from conftest import make_metrics, make_track
@@ -9,6 +11,7 @@ from conftest import make_metrics, make_track
 from gpxflyover.config import HudConfig
 from gpxflyover.hud import theme
 from gpxflyover.hud.base import Theme
+from gpxflyover.models import Metrics, Track
 
 
 def test_colormap_endpoints_match_stops() -> None:
@@ -129,3 +132,94 @@ def test_make_theme_rejects_non_positive_size() -> None:
 
 def test_hr_zone_colors_cover_zero_to_five() -> None:
     assert sorted(theme.HR_ZONE_COLORS) == [0, 1, 2, 3, 4, 5]
+
+
+def _speed_metrics(track: Track, speed: np.ndarray) -> Metrics:
+    return dataclasses.replace(make_metrics(track), speed_mps=speed)
+
+
+def _grade_metrics(track: Track, grade: np.ndarray) -> Metrics:
+    return dataclasses.replace(make_metrics(track), grade_pct=grade)
+
+
+def _elevation_metrics(track: Track, ele: np.ndarray) -> Metrics:
+    return dataclasses.replace(make_metrics(track), ele_m=ele)
+
+
+def _hr_track(track: Track, hr: np.ndarray) -> Track:
+    return dataclasses.replace(track, sensors={"hr": hr})
+
+
+def test_track_colors_constant_speed_with_noise_is_middle_colour() -> None:
+    track = make_track(n=300)
+    rng = np.random.default_rng(7)
+    speed = 3.0 + rng.uniform(-0.02, 0.02, len(track))
+    out = theme.track_colors(track, _speed_metrics(track, speed), "speed")
+    assert out is not None
+    # +-0.02 m/s noise on the widened 1 m/s span moves the colour position by +-0.02: stays at the ramp's middle
+    _assert_within_band(out, "speed", 0.05)
+
+
+def _assert_within_band(out: np.ndarray, mode: str, half_width: float) -> None:
+    """Every vertex colour lies inside the colour range of the ramp over 0.5 +- half_width (tolerance 1 unit)."""
+    samples = theme.colormap(np.linspace(0.5 - half_width, 0.5 + half_width, 201), mode)[:, :3].astype(int)
+    rgb = out[:, :3].astype(int)
+    assert np.all(rgb >= samples.min(axis=0) - 1)
+    assert np.all(rgb <= samples.max(axis=0) + 1)
+
+
+def test_track_colors_speed_real_variation_unchanged() -> None:
+    track = make_track(n=200)
+    speed = np.linspace(2.0, 4.0, len(track))
+    out = theme.track_colors(track, _speed_metrics(track, speed), "speed")
+    expected = theme.colormap(theme.normalize_for_coloring(speed), "speed")
+    assert np.array_equal(out, expected)
+
+
+def test_track_colors_constant_hr_is_middle_colour() -> None:
+    track = make_track(n=300)
+    rng = np.random.default_rng(3)
+    hr = 150.0 + rng.uniform(-1.0, 1.0, len(track))
+    out = theme.track_colors(_hr_track(track, hr), make_metrics(track), "hr")
+    assert out is not None
+    # +-1 bpm on the widened 10 bpm span: +-0.1 around the middle of the ramp
+    _assert_within_band(out, "hr", 0.15)
+
+
+def test_track_colors_constant_elevation_is_middle_colour() -> None:
+    track = make_track(n=300)
+    rng = np.random.default_rng(5)
+    ele = 1000.0 + rng.uniform(-2.0, 2.0, len(track))
+    out = theme.track_colors(track, _elevation_metrics(track, ele), "elevation")
+    assert out is not None
+    # +-2 m on the widened 20 m span: +-0.1 around the middle of the ramp
+    _assert_within_band(out, "elevation", 0.15)
+
+
+def test_track_colors_flat_grade_noise_is_near_grade_middle() -> None:
+    track = make_track(n=300)
+    rng = np.random.default_rng(11)
+    grade = rng.uniform(-0.3, 0.3, len(track))
+    out = theme.track_colors(track, _grade_metrics(track, grade), "grade")
+    assert out is not None
+    # +-0.3 % on the grade span of +-3 % (half-width max(|lo|, |hi|, 3)): +-0.05 around the middle
+    _assert_within_band(out, "grade", 0.08)
+
+
+def test_track_colors_wide_grade_unchanged() -> None:
+    track = make_track(n=400)
+    grade = np.linspace(-12.0, 12.0, len(track))
+    out = theme.track_colors(track, _grade_metrics(track, grade), "grade")
+    expected = theme.colormap(theme.normalize_for_coloring(grade, symmetric=True), "grade")
+    assert np.array_equal(out, expected)
+
+
+def test_track_colors_nan_stays_grey_with_min_span() -> None:
+    track = make_track(n=100)
+    speed = np.full(len(track), 3.0)
+    speed[[0, 50]] = np.nan
+    out = theme.track_colors(track, _speed_metrics(track, speed), "speed")
+    assert out is not None
+    assert tuple(out[0]) == (160, 160, 160, 255)
+    assert tuple(out[50]) == (160, 160, 160, 255)
+    assert tuple(out[1]) != (160, 160, 160, 255)

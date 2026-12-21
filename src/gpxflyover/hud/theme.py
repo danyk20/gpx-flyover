@@ -33,6 +33,9 @@ COLOR_STOPS: dict[str, list[tuple[float, tuple[int, int, int]]]] = {
 }
 _NAN_COLOR: tuple[int, int, int, int] = (160, 160, 160, 255)
 _REFERENCE_SHORT_SIDE = 1080
+# Minimum colour span per track mode, in the metric's own units (m/s, bpm, %, m). Real variation wider than this is
+# coloured as before; narrower variation (measurement noise) is stretched over this span instead of the full ramp.
+_MIN_COLOR_SPAN: dict[str, float] = {"speed": 1.0, "hr": 10.0, "grade": 6.0, "elevation": 20.0}
 
 
 def make_theme(cfg: HudConfig, width: int, height: int) -> Theme:
@@ -71,6 +74,31 @@ def normalize_for_coloring(
         scaled = (arr - lo) / (hi - lo)
     result = np.clip(scaled, 0.0, 1.0)
     out[np.isfinite(arr)] = result[np.isfinite(arr)]
+    return out
+
+
+def _normalize_min_span(values: np.ndarray, min_span: float, symmetric: bool) -> np.ndarray:
+    """Like normalize_for_coloring (5th/95th percentile), but the colour span is at least ``min_span``.
+
+    A non-symmetric range narrower than ``min_span`` is widened symmetrically around its midpoint, so a near-constant
+    track gets the middle of the ramp. A symmetric range uses half-width ``max(|lo|, |hi|, min_span / 2)``. When the
+    5-95 % span already exceeds ``min_span`` the result equals normalize_for_coloring exactly.
+    """
+    arr = np.asarray(values, dtype=np.float64)
+    finite_mask = np.isfinite(arr)
+    out = np.full(arr.shape, np.nan, dtype=np.float64)
+    if not np.any(finite_mask):
+        return out
+    lo, hi = np.percentile(arr[finite_mask], [5.0, 95.0])
+    if symmetric:
+        m = max(abs(lo), abs(hi), min_span / 2.0)
+        scaled = (arr + m) / (2.0 * m)
+    else:
+        if hi - lo < min_span:
+            mid = (lo + hi) / 2.0
+            lo, hi = mid - min_span / 2.0, mid + min_span / 2.0
+        scaled = (arr - lo) / (hi - lo)
+    out[finite_mask] = np.clip(scaled, 0.0, 1.0)[finite_mask]
     return out
 
 
@@ -114,7 +142,8 @@ def track_colors(track: Track, metrics: Metrics, color_by: str) -> np.ndarray | 
         raise ValueError(f"unknown color_by {color_by!r}")
     if values is None or not np.any(np.isfinite(values)):
         return None
-    return colormap(normalize_for_coloring(values, symmetric=symmetric), color_by)
+    scaled = _normalize_min_span(values, _MIN_COLOR_SPAN[color_by], symmetric)
+    return colormap(scaled, color_by)
 
 
 def rounded_panel(
