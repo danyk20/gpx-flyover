@@ -264,6 +264,11 @@ QUALITY: dict[str, dict[str, Any]] = {
     "standard": {"globeSse": 2.0, "tilesetSse": 16.0, "msaa": 4, "fxaa": True, "tileCacheSize": 1000},
     "high":     {"globeSse": 1.33, "tilesetSse": 8.0, "msaa": 4, "fxaa": True, "tileCacheSize": 2000},
 }
+SWISSTOPO_SAMPLE_LEVEL = 18                      # G0
+ACCENT: tuple[int, int, int, int] = (255, 107, 53, 255)
+REST: tuple[int, int, int, int] = (255, 255, 255, 120)
+MARKER_SIZE_PX = 16                              # at REFERENCE_SHORT_SIDE_PX; JS multiplies by scale
+REFERENCE_SHORT_SIDE_PX = 1080
 
 class ProviderError(RuntimeError): ...
 
@@ -276,6 +281,13 @@ def build_init_config(renderer: RendererConfig, lighting: LightingConfig, track_
 
 ## `render/cesium/renderer.py` — WP-06 (extended by WP-17)
 ```python
+WEB_DIR = Path(__file__).parent / "web"
+HEAP_LIMIT_BYTES = 1_500_000_000                 # page recycle above this JS heap (03 §9.10)
+HEAP_CHECK_EVERY_FRAMES = 100
+SAMPLE_BATCH = 1000                              # points per sampleHeights call
+SAMPLE_BATCH_GOOGLE = 200
+PAGE_LOAD_TIMEOUT_MS = 60_000
+
 class CesiumRenderer(Renderer):
     def __init__(self, renderer: RendererConfig, lighting: LightingConfig, track_style: TrackStyleConfig,
                  width: int, height: int, cache_dir: Path, jpeg_quality: int = 92) -> None: ...

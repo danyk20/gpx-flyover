@@ -841,7 +841,12 @@
       "ProviderError": {}
     },
     "constants": {
+      "ACCENT": "tuple",
+      "MARKER_SIZE_PX": "int",
       "QUALITY": "dict",
+      "REFERENCE_SHORT_SIDE_PX": "int",
+      "REST": "tuple",
+      "SWISSTOPO_SAMPLE_LEVEL": "int",
       "SWISS_BBOX": "tuple"
     },
     "functions": {
@@ -863,6 +868,14 @@
           "webgl_info": "(self) -> 'dict[str, str]'"
         }
       }
+    },
+    "constants": {
+      "HEAP_CHECK_EVERY_FRAMES": "int",
+      "HEAP_LIMIT_BYTES": "int",
+      "PAGE_LOAD_TIMEOUT_MS": "int",
+      "SAMPLE_BATCH": "int",
+      "SAMPLE_BATCH_GOOGLE": "int",
+      "WEB_DIR": "PosixPath"
     }
   },
   "gpxflyover.render.cesium.server": {
