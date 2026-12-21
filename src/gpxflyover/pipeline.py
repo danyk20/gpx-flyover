@@ -1,15 +1,83 @@
-"""pipeline.py stub (WP-18). Public names and signatures are frozen; see docs/plan/02-module-api.md."""
+"""Render pipeline (WP-18): prepare -> scene -> camera -> frames -> HUD compose -> MP4, resumable.
+
+Every progress callback is ``on_progress(stage, done, total)``; stages in order: ``prepare``, ``scene``, ``camera``,
+``render``, ``repair``, ``compose``. Only ``Exception`` subclasses raised while rendering become ``PipelineError``;
+``KeyboardInterrupt`` propagates, and the ``finally`` blocks still save the manifest and close the renderer.
+"""
 
 from __future__ import annotations
 
+import json
+import logging
+import math
+import os
+import shutil
+import tempfile
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime, tzinfo
+from datetime import time as dt_time
 from pathlib import Path
+from typing import Any
 
+import numpy as np
+from PIL import Image
+
+from gpxflyover.camera.director import make_shot_list
+from gpxflyover.camera.planner import path_heading, plan_camera
 from gpxflyover.config import AppConfig, LightingConfig
-from gpxflyover.models import FrameState, Metrics, Photo, PlaceLabel, SceneSpec, Timeline, Track
+from gpxflyover.enrich.osm_labels import fetch_osm_labels, select_labels
+from gpxflyover.enrich.photos import find_photos, make_holds, match_photos, read_photo_meta, thin_photos
+from gpxflyover.enrich.timezone import resolve_timezone
+from gpxflyover.frames import build_frame_states
+from gpxflyover.geo import bbox
+from gpxflyover.hud.compositor import HudCompositor, build_hud_context, compose_frames
+from gpxflyover.hud.layouts import layout_for
+from gpxflyover.hud.theme import track_colors
+from gpxflyover.io.gpx_reader import read_gpx
+from gpxflyover.models import (
+    CameraPose,
+    FrameRenderSpec,
+    FrameState,
+    Hold,
+    Metrics,
+    Phase,
+    Photo,
+    PlaceLabel,
+    RenderStats,
+    SceneSpec,
+    Timeline,
+    Track,
+)
+from gpxflyover.processing.clean import clean_track
+from gpxflyover.processing.metrics import compute_metrics
 from gpxflyover.render.base import Renderer
+from gpxflyover.render.fake import FakeRenderer
+from gpxflyover.timeline import build_timeline
+from gpxflyover.video.encoder import FfmpegWriter, probe_video
+from gpxflyover.workdir import (
+    SCENE_SECTIONS,
+    RunPaths,
+    frame_path,
+    missing_frames,
+    paths_for_root,
+    read_manifest,
+    run_paths,
+    scene_config,
+    scene_hash,
+    write_manifest,
+)
+
+logger = logging.getLogger("gpxflyover.pipeline")
+
+_SUN_DARK_DEG = 2.0  # below this solar elevation the activity counts as darkness
+_REFERENCE_DATE = date(2025, 6, 21)  # local date for fixed lighting without a start time
+_CHECKPOINT_EVERY = 50  # rendered frames between manifest checkpoints
+_MOVING_SPEED_MPS = 0.5
+_MAX_WORKERS = 4
+
+_ProgressFn = Callable[[str, int, int], None] | None
 
 
 class PipelineError(RuntimeError):
@@ -30,24 +98,351 @@ class Prepared:
 RendererFactory = Callable[[AppConfig, int, int, Path], Renderer]  # (cfg, width, height, cache_dir)
 
 
+def _progress(on_progress: _ProgressFn, stage: str, done: int, total: int) -> None:
+    if on_progress is not None:
+        on_progress(stage, done, total)
+
+
+# ---------------------------------------------------------------- prepare
 def prepare(gpx_path: Path, cfg: AppConfig, *, fetch_labels: bool = True) -> Prepared:
-    raise NotImplementedError("WP-18")
+    """Read, clean and measure the track; place photos and labels; build the timeline and per-frame states."""
+    raw = read_gpx(Path(gpx_path))
+    track = clean_track(raw)
+    metrics = compute_metrics(track, cfg.metrics)
+    tz = resolve_timezone(cfg.lighting.timezone, float(track.lat[0]), float(track.lon[0]))
+
+    photos: list[Photo] = []
+    holds: list[Hold] = []
+    if cfg.photos.folder is not None:
+        metas = []
+        for path in find_photos(cfg.photos.folder):
+            try:
+                metas.append(read_photo_meta(path))
+            except Exception as exc:  # one unreadable file must not stop the render
+                logger.warning("skipping photo %s: %s", path.name, exc)
+        photos = match_photos(metas, track, tz, cfg.photos)
+        duration_s = cfg.video.duration_s
+        hold_s = cfg.photos.hold_s
+        movement_s = max(1.0, duration_s - len(photos) * hold_s)
+        min_gap_track_s = cfg.photos.min_gap_s * float(track.t[-1]) / movement_s
+        photos = thin_photos(photos, min_gap_track_s)
+        while photos and len(photos) * hold_s > 0.5 * duration_s:
+            photos = photos[::2]
+            logger.warning("too many photo holds for %.0f s of video; keeping %d photos", duration_s, len(photos))
+        holds = make_holds(photos, hold_s)
+
+    labels: list[PlaceLabel] = []
+    if fetch_labels and cfg.labels.enabled and cfg.labels.max_labels > 0:
+        area = bbox(track.lat, track.lon, margin_m=cfg.labels.max_distance_m)
+        fetched = fetch_osm_labels(area, cfg.labels.kinds, cfg.labels.overpass_url, cfg.work_dir / "cache")
+        labels = select_labels(fetched, track.lat, track.lon, cfg.labels.max_labels, cfg.labels.max_distance_m)
+
+    timeline = build_timeline(track, metrics, cfg.video, cfg.timeline, holds)
+    frames = build_frame_states(track, metrics, timeline, photo_display_s=cfg.photos.display_s)
+    return Prepared(track, metrics, photos, labels, tz, timeline, frames)
+
+
+# ---------------------------------------------------------------- lighting
+def _solar_elevation_deg(utc: datetime, lat: float, lon: float) -> float:
+    """Solar elevation above the horizon in degrees (approximate USNO formulas, about ±0.5 deg)."""
+    if utc.tzinfo is None:
+        utc = utc.replace(tzinfo=UTC)
+    ref = datetime(2000, 1, 1, 12, 0, 0, tzinfo=UTC)
+    d = (utc - ref).total_seconds() / 86400.0
+    g = math.radians(357.529 + 0.98560028 * d)
+    q = 280.459 + 0.98564736 * d
+    lam = math.radians(q + 1.915 * math.sin(g) + 0.020 * math.sin(2.0 * g))
+    eps = math.radians(23.439 - 0.00000036 * d)
+    ra = math.atan2(math.cos(eps) * math.sin(lam), math.cos(lam))
+    dec = math.asin(math.sin(eps) * math.sin(lam))
+    gmst_h = (18.697374558 + 24.06570982441908 * d) % 24.0
+    hour_angle = math.radians(gmst_h * 15.0 + lon) - ra
+    phi = math.radians(lat)
+    sin_elev = math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(hour_angle)
+    return math.degrees(math.asin(max(-1.0, min(1.0, sin_elev))))
+
+
+def _effective_lighting(cfg: LightingConfig, prepared: Prepared) -> LightingConfig:
+    """Switch "real" lighting to "fixed" when the sun is below 2 deg at the first, middle and last frame."""
+    if cfg.mode != "real" or prepared.track.start_time is None or not prepared.frames:
+        return cfg
+    frames = prepared.frames
+    samples = [frames[0], frames[len(frames) // 2], frames[-1]]
+    utcs = [s.utc for s in samples]
+    if any(u is None for u in utcs):
+        return cfg
+    lat = float(prepared.track.lat[0])
+    lon = float(prepared.track.lon[0])
+    if all(_solar_elevation_deg(u, lat, lon) < _SUN_DARK_DEG for u in utcs if u is not None):
+        logger.warning("activity in darkness, using fixed %s local lighting", cfg.fixed_local_time)
+        return cfg.model_copy(update={"mode": "fixed"})
+    return cfg
 
 
 def lighting_utc(
     state: FrameState, cfg: LightingConfig, tz: tzinfo | None, start_utc: datetime | None
 ) -> datetime | None:
-    raise NotImplementedError("WP-18")
+    """UTC instant that drives the sun for one frame; None for "off" (renderer default)."""
+    if cfg.mode == "off":
+        return None
+    if cfg.mode == "real" and state.utc is not None:
+        return state.utc
+    reference = start_utc.astimezone(tz or UTC).date() if start_utc is not None else _REFERENCE_DATE
+    hour_s, minute_s = cfg.fixed_local_time.split(":")
+    local = datetime.combine(reference, dt_time(int(hour_s), int(minute_s)))
+    return local.replace(tzinfo=tz or UTC).astimezone(UTC)
 
 
+# ---------------------------------------------------------------- scene and renderer
 def build_scene(prepared: Prepared, renderer: Renderer, cfg: AppConfig) -> SceneSpec:
-    raise NotImplementedError("WP-18")
+    """Scene payload; heights come only from renderer.sample_heights (renderer height frame)."""
+    track = prepared.track
+    surface = np.asarray(renderer.sample_heights(track.lat, track.lon), dtype=np.float64)
+    labels = list(prepared.labels)
+    label_heights = None
+    if labels:
+        label_heights = renderer.sample_heights(
+            np.array([lab.lat for lab in labels], dtype=np.float64),
+            np.array([lab.lon for lab in labels], dtype=np.float64),
+        )
+    photos = list(prepared.photos)
+    photo_heights = None
+    if photos:
+        photo_heights = surface[np.array([p.point_index for p in photos], dtype=np.intp)]
+    return SceneSpec(
+        lat=track.lat,
+        lon=track.lon,
+        height_m=surface + cfg.renderer.track_offset_m,
+        segment=track.segment,
+        colors_rgba=track_colors(track, prepared.metrics, cfg.track_style.color_by),
+        labels=labels,
+        label_heights_m=label_heights,
+        photos=photos,
+        photo_heights_m=photo_heights,
+        start_utc=track.start_time,
+    )
 
 
 def make_renderer(cfg: AppConfig, width: int, height: int, cache_dir: Path) -> Renderer:
-    raise NotImplementedError("WP-18")
+    """FakeRenderer for backend "fake"; otherwise CesiumRenderer (imported here to keep Playwright off fast paths)."""
+    if cfg.renderer.backend == "fake":
+        return FakeRenderer(width, height)
+    from gpxflyover.render.cesium.renderer import CesiumRenderer
+
+    return CesiumRenderer(cfg.renderer, cfg.lighting, cfg.track_style, width, height, cache_dir, cfg.video.jpeg_quality)
 
 
+def _check_provider(cfg: AppConfig, prepared: Prepared) -> None:
+    """Raise ProviderError (unchanged) when the provider cannot serve the track; fake needs no coverage."""
+    if cfg.renderer.backend == "fake":
+        return
+    from gpxflyover.render.cesium.providers import check_coverage
+
+    check_coverage(cfg.renderer.provider, bbox(prepared.track.lat, prepared.track.lon))
+
+
+# ---------------------------------------------------------------- camera
+def _moving_mask(frames: list[FrameState]) -> np.ndarray:
+    """True for main-phase frames moving at >= 0.5 m/s; GPS pauses keep the previous heading."""
+    return np.array([s.phase == Phase.MAIN and s.speed_mps >= _MOVING_SPEED_MPS for s in frames], dtype=bool)
+
+
+def _hold_ranges(timeline: Timeline) -> list[tuple[int, int]]:
+    """(f0, f1) for every maximal run of HOLD frames; f1 exclusive."""
+    ranges: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, phase in enumerate(timeline.phase):
+        if phase == Phase.HOLD and start is None:
+            start = index
+        elif phase != Phase.HOLD and start is not None:
+            ranges.append((start, index))
+            start = None
+    if start is not None:
+        ranges.append((start, len(timeline.phase)))
+    return ranges
+
+
+def _json_default(value: Any) -> Any:
+    if isinstance(value, np.generic):
+        return value.item()
+    return str(value)
+
+
+def _write_json_atomic(path: Path, document: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(document, indent=2, sort_keys=True, default=_json_default), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _load_camera(paths: RunPaths, scene_hash_value: str, n_frames: int) -> list[CameraPose] | None:
+    """Poses from camera.json when it belongs to this scene and frame count, else None."""
+    if not paths.camera_path.is_file():
+        return None
+    try:
+        data = json.loads(paths.camera_path.read_text(encoding="utf-8"))
+        if data.get("scene_hash") != scene_hash_value or data.get("n_frames") != n_frames:
+            return None
+        poses = [CameraPose(**p) for p in data["poses"]]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.warning("ignoring unreadable camera plan %s: %s", paths.camera_path, exc)
+        return None
+    return poses if len(poses) == n_frames else None
+
+
+def _camera_poses(
+    paths: RunPaths | None,
+    prepared: Prepared,
+    renderer: Renderer,
+    cfg: AppConfig,
+    width: int,
+    height: int,
+    scene_hash_value: str,
+    reuse: bool,
+    on_progress: _ProgressFn = None,
+) -> list[CameraPose]:
+    """Poses for every frame. With paths: reuse camera.json when allowed, and write the plan there."""
+    n_frames = prepared.timeline.n_frames
+    if paths is not None and reuse:
+        loaded = _load_camera(paths, scene_hash_value, n_frames)
+        if loaded is not None:
+            logger.info("reusing the camera plan of %d frames", len(loaded))
+            return loaded
+
+    _progress(on_progress, "camera", 0, 1)
+    frames = prepared.frames
+    fps = prepared.timeline.fps
+    lat = np.array([s.lat for s in frames], dtype=np.float64)
+    lon = np.array([s.lon for s in frames], dtype=np.float64)
+    heading = path_heading(lat, lon, fps, cfg.camera, moving=_moving_mask(frames))
+    shots = None
+    if cfg.camera.mode == "auto":
+        shots = make_shot_list(n_frames, fps, cfg.camera, heading, _hold_ranges(prepared.timeline))
+    poses = plan_camera(frames, cfg.camera, renderer.sample_heights, width, height, shots)
+    _progress(on_progress, "camera", 1, 1)
+
+    if paths is not None:
+        _write_json_atomic(
+            paths.camera_path,
+            {
+                "scene_hash": scene_hash_value,
+                "n_frames": n_frames,
+                "shots": [
+                    {
+                        "type": shot.type.value,
+                        "start_frame": shot.start_frame,
+                        "end_frame": shot.end_frame,
+                        "params": dict(shot.params),
+                    }
+                    for shot in (shots or [])
+                ],
+                "poses": [asdict(p) for p in poses],
+            },
+        )
+    return poses
+
+
+def _frame_spec(
+    prepared: Prepared, f: int, poses: list[CameraPose], marker_h: np.ndarray, lighting: LightingConfig
+) -> FrameRenderSpec:
+    st = prepared.frames[f]
+    visible = [st.active_photo] if st.active_photo is not None and st.photo_alpha > 0 else []
+    return FrameRenderSpec(
+        index=f,
+        pose=poses[f],
+        point_index=st.point_index,
+        marker_lat=st.lat,
+        marker_lon=st.lon,
+        marker_height_m=float(marker_h[f]),
+        utc=lighting_utc(st, lighting, prepared.tz, prepared.track.start_time),
+        visible_photos=visible,
+    )
+
+
+def _stats_summary(stats: list[RenderStats], seconds: float) -> dict[str, Any]:
+    walls = [s.wall_ms for s in stats]
+    return {
+        "frames_rendered": len(stats),
+        "mean_ms": float(np.mean(walls)) if walls else 0.0,
+        "max_ms": float(np.max(walls)) if walls else 0.0,
+        "seconds": float(seconds),
+    }
+
+
+# ---------------------------------------------------------------- compose and encode
+def _hud_compositor(prepared: Prepared, cfg: AppConfig, width: int, height: int) -> HudCompositor | None:
+    if not cfg.hud.enabled:
+        return None
+    ctx = build_hud_context(prepared.track, prepared.metrics, prepared.photos, cfg.hud, width, height, prepared.tz)
+    enabled = {"title", "stats"}
+    if cfg.hud.show_minimap:
+        enabled.add("minimap")
+    if cfg.hud.show_elevation:
+        enabled.add("elevation")
+    if ctx.photos:
+        enabled.add("photo")
+    if cfg.hud.debug:
+        enabled.add("debug")
+    return HudCompositor(layout_for(cfg.video.format), ctx, enabled)
+
+
+def _compose_and_encode(
+    paths: RunPaths,
+    prepared: Prepared,
+    cfg: AppConfig,
+    out_path: Path,
+    width: int,
+    height: int,
+    on_progress: _ProgressFn,
+) -> Path:
+    """HUD-composite every frame file and encode it to out_path (via a .partial file, then os.replace)."""
+    ext = cfg.video.frame_ext
+    n_frames = prepared.timeline.n_frames
+    missing = missing_frames(paths, n_frames, ext)
+    if missing:
+        raise PipelineError(
+            f"{len(missing)} of {n_frames} frame files are missing or empty (first: {missing[:5]}); run render first"
+        )
+    frame_files = [frame_path(paths, i, ext) for i in range(n_frames)]
+    compositor = _hud_compositor(prepared, cfg, width, height)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    partial = out_path.with_name(f"{out_path.stem}.partial{out_path.suffix}")
+    workers = min(_MAX_WORKERS, os.cpu_count() or 1)
+    with FfmpegWriter(
+        partial,
+        width,
+        height,
+        cfg.video.fps,
+        codec=cfg.video.codec,
+        crf=cfg.video.crf,
+        preset=cfg.video.x264_preset,
+        log_path=paths.root / "ffmpeg.log",
+    ) as writer:
+        compose_frames(
+            frame_files,
+            prepared.frames,
+            compositor,
+            writer,
+            workers=workers,
+            on_progress=lambda done, total: _progress(on_progress, "compose", done, total),
+        )
+    os.replace(partial, out_path)
+    info = probe_video(out_path)
+    if int(round(info["n_frames"])) != n_frames:
+        logger.warning("encoded video has %d frames, expected %d", int(round(info["n_frames"])), n_frames)
+    return out_path
+
+
+def _record_output(manifest: dict[str, Any], out_path: Path) -> None:
+    outputs = [o for o in manifest.get("outputs", []) if o != str(out_path)]
+    manifest["outputs"] = [*outputs, str(out_path)]
+
+
+# ---------------------------------------------------------------- render
 def render(
     gpx_path: Path,
     out_path: Path,
@@ -58,13 +453,246 @@ def render(
     clean_frames: bool = False,
     on_progress: Callable[[str, int, int], None] | None = None,
 ) -> Path:
-    raise NotImplementedError("WP-18")
+    """Render the missing frames into the run directory, then compose the HUD and encode the MP4 to out_path."""
+    gpx_path = Path(gpx_path)
+    out_path = Path(out_path)
+    width, height = cfg.video.size()
+    photo_paths: list[Path] = find_photos(cfg.photos.folder) if cfg.photos.folder is not None else []
+    hsh = scene_hash(gpx_path, cfg, photo_paths)
+    paths = run_paths(cfg.work_dir, gpx_path, hsh)
+    paths.frames_dir.mkdir(parents=True, exist_ok=True)
+
+    pkg_logger = logging.getLogger("gpxflyover")
+    handler = logging.FileHandler(paths.log_path, encoding="utf-8")
+    old_level = pkg_logger.level
+    if pkg_logger.getEffectiveLevel() > logging.INFO:
+        pkg_logger.setLevel(logging.INFO)
+    pkg_logger.addHandler(handler)
+    try:
+        return _render_run(
+            gpx_path,
+            out_path,
+            cfg,
+            paths=paths,
+            scene_hash_value=hsh,
+            photo_paths=photo_paths,
+            size=(width, height),
+            renderer_factory=renderer_factory,
+            resume=resume,
+            clean_frames=clean_frames,
+            on_progress=on_progress,
+        )
+    finally:
+        pkg_logger.removeHandler(handler)
+        handler.close()
+        pkg_logger.setLevel(old_level)
+
+
+def _render_run(
+    gpx_path: Path,
+    out_path: Path,
+    cfg: AppConfig,
+    *,
+    paths: RunPaths,
+    scene_hash_value: str,
+    photo_paths: list[Path],
+    size: tuple[int, int],
+    renderer_factory: RendererFactory | None,
+    resume: bool,
+    clean_frames: bool,
+    on_progress: _ProgressFn,
+) -> Path:
+    width, height = size
+    ext = cfg.video.frame_ext
+    _progress(on_progress, "prepare", 0, 1)
+    prepared = prepare(gpx_path, cfg)
+    _progress(on_progress, "prepare", 1, 1)
+    n_frames = prepared.timeline.n_frames
+    _check_provider(cfg, prepared)
+    lighting = _effective_lighting(cfg.lighting, prepared)
+
+    if not resume:
+        for old in paths.frames_dir.glob("*"):
+            if old.is_file():
+                old.unlink()
+        paths.camera_path.unlink(missing_ok=True)
+        paths.manifest_path.unlink(missing_ok=True)
+
+    prior = read_manifest(paths)
+    prior_incomplete = {int(i) for i in prior.get("incomplete_frames", []) if 0 <= int(i) < n_frames}
+    todo = sorted(set(missing_frames(paths, n_frames, ext)) | prior_incomplete)
+
+    manifest: dict[str, Any] = dict(prior)
+    manifest.update(
+        {
+            "version": 1,
+            "gpx_path": str(gpx_path.resolve()),
+            "scene_hash": scene_hash_value,
+            "config": cfg.model_dump(mode="json"),
+            "photo_paths": [str(p.resolve()) for p in photo_paths],
+            "width": width,
+            "height": height,
+            "fps": cfg.video.fps,
+            "n_frames": n_frames,
+            "frame_ext": ext,
+            "backend": cfg.renderer.backend,
+            "provider": cfg.renderer.provider,
+            "status": "rendering",
+            "incomplete_frames": sorted(prior_incomplete),
+            "lighting_mode_used": lighting.mode,
+        }
+    )
+    for key, default in (
+        ("attribution", []),
+        ("webgl", None),
+        ("render_stats", _stats_summary([], 0.0)),
+        ("outputs", []),
+    ):
+        manifest.setdefault(key, default)
+    write_manifest(paths, manifest)
+
+    if todo:
+        _render_frames(
+            prepared,
+            cfg,
+            paths=paths,
+            scene_hash_value=scene_hash_value,
+            todo=todo,
+            prior_incomplete=prior_incomplete,
+            lighting=lighting,
+            manifest=manifest,
+            size=(width, height),
+            renderer_factory=renderer_factory,
+            resume=resume,
+            on_progress=on_progress,
+        )
+    else:
+        logger.info("all frames present in %s", paths.frames_dir)
+
+    manifest["status"] = "frames_done"
+    write_manifest(paths, manifest)
+
+    out = _compose_and_encode(paths, prepared, cfg, out_path, width, height, on_progress)
+    manifest["status"] = "encoded"
+    _record_output(manifest, out)
+    write_manifest(paths, manifest)
+    if clean_frames:
+        shutil.rmtree(paths.frames_dir, ignore_errors=True)
+    return out
+
+
+def _render_frames(
+    prepared: Prepared,
+    cfg: AppConfig,
+    *,
+    paths: RunPaths,
+    scene_hash_value: str,
+    todo: list[int],
+    prior_incomplete: set[int],
+    lighting: LightingConfig,
+    manifest: dict[str, Any],
+    size: tuple[int, int],
+    renderer_factory: RendererFactory | None,
+    resume: bool,
+    on_progress: _ProgressFn,
+) -> None:
+    """Open the renderer, render every frame in todo, repair incomplete tiles, and keep the manifest current.
+
+    The manifest is saved in ``finally``; a renderer failure becomes PipelineError naming the frame.
+    """
+    width, height = size
+    ext = cfg.video.frame_ext
+    n_frames = prepared.timeline.n_frames
+    factory = renderer_factory or make_renderer
+    incomplete = set(prior_incomplete)
+    stats: list[RenderStats] = []
+    repair_needed: list[int] = []
+    started = time.perf_counter()
+    current = todo[0]
+
+    def checkpoint() -> None:
+        manifest["incomplete_frames"] = sorted(incomplete)
+        manifest["render_stats"] = _stats_summary(stats, time.perf_counter() - started)
+        write_manifest(paths, manifest)
+
+    try:
+        with factory(cfg, width, height, cfg.work_dir / "cache") as renderer:
+            _progress(on_progress, "scene", 0, 1)
+            scene = build_scene(prepared, renderer, cfg)
+            renderer.load_scene(scene)
+            _progress(on_progress, "scene", 1, 1)
+            poses = _camera_poses(paths, prepared, renderer, cfg, width, height, scene_hash_value, resume, on_progress)
+            marker_h = np.interp(prepared.timeline.track_time_s, prepared.track.t, scene.height_m)
+
+            already = n_frames - len(todo)
+            for done, f in enumerate(todo, start=1):
+                current = f
+                stat = renderer.render_frame(
+                    _frame_spec(prepared, f, poses, marker_h, lighting), frame_path(paths, f, ext)
+                )
+                stats.append(stat)
+                if stat.tiles_loaded:
+                    incomplete.discard(f)
+                else:
+                    incomplete.add(f)
+                    repair_needed.append(f)
+                if done % _CHECKPOINT_EVERY == 0:
+                    checkpoint()
+                _progress(on_progress, "render", already + done, n_frames)
+
+            for k, f in enumerate(repair_needed, start=1):
+                current = f
+                stat = renderer.render_frame(
+                    _frame_spec(prepared, f, poses, marker_h, lighting), frame_path(paths, f, ext)
+                )
+                stats.append(stat)
+                if stat.tiles_loaded:
+                    incomplete.discard(f)
+                _progress(on_progress, "repair", k, len(repair_needed))
+
+            if incomplete:
+                logger.warning("%d frame(s) still have incomplete tiles: %s", len(incomplete), sorted(incomplete))
+            manifest["attribution"] = list(renderer.attribution())
+            webgl_info = getattr(renderer, "webgl_info", None)
+            manifest["webgl"] = webgl_info() if callable(webgl_info) else None
+    except Exception as exc:  # KeyboardInterrupt is not an Exception and propagates unchanged
+        raise PipelineError(f"rendering failed at frame {current}: {exc}") from exc
+    finally:
+        checkpoint()
 
 
 def render_still(
     gpx_path: Path, out_png: Path, cfg: AppConfig, at: float, *, renderer_factory: RendererFactory | None = None
 ) -> Path:
-    raise NotImplementedError("WP-18")
+    """Render the frame at fraction ``at`` (0..1 of the video) to a PNG with the HUD. Touches no run directory."""
+    if not 0.0 <= at <= 1.0:
+        raise ValueError(f"at must be a fraction between 0 and 1, got {at}")
+    prepared = prepare(Path(gpx_path), cfg)
+    width, height = cfg.video.size()
+    n_frames = prepared.timeline.n_frames
+    f = int(round(at * (n_frames - 1)))
+    _check_provider(cfg, prepared)
+    lighting = _effective_lighting(cfg.lighting, prepared)
+    factory = renderer_factory or make_renderer
+
+    with tempfile.TemporaryDirectory() as tmp:
+        frame_file = Path(tmp) / "still.png"
+        with factory(cfg, width, height, cfg.work_dir / "cache") as renderer:
+            scene = build_scene(prepared, renderer, cfg)
+            renderer.load_scene(scene)
+            poses = _camera_poses(None, prepared, renderer, cfg, width, height, "", False)
+            marker_h = np.interp(prepared.timeline.track_time_s, prepared.track.t, scene.height_m)
+            renderer.render_frame(_frame_spec(prepared, f, poses, marker_h, lighting), frame_file)
+        with Image.open(frame_file) as im:
+            image = im.convert("RGB")
+
+    compositor = _hud_compositor(prepared, cfg, width, height)
+    if compositor is not None:
+        image = compositor.composite(image, prepared.frames[f])
+    out_png = Path(out_png)
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    image.save(out_png)
+    return out_png
 
 
 def recompose(
@@ -74,4 +702,37 @@ def recompose(
     *,
     on_progress: Callable[[str, int, int], None] | None = None,
 ) -> Path:
-    raise NotImplementedError("WP-18")
+    """Re-run the HUD compose and encode from the frames of a finished run. Never opens a renderer.
+
+    Only HUD and encoding settings may differ from the run's config; scene settings must match.
+    """
+    paths = paths_for_root(Path(run_dir))
+    manifest = read_manifest(paths)
+    if "config" not in manifest or "gpx_path" not in manifest:
+        raise PipelineError("not a gpxflyover run directory")
+    try:
+        base = AppConfig.model_validate(manifest["config"])
+    except ValueError as exc:
+        raise PipelineError(f"run directory has an invalid config: {exc}") from exc
+    use = cfg if cfg is not None else base
+
+    new_scene, old_scene = scene_config(use), scene_config(base)
+    if new_scene != old_scene:
+        differing = [name for name in SCENE_SECTIONS if new_scene[name] != old_scene[name]]
+        raise PipelineError(f"scene settings differ from the rendered run ({', '.join(differing)}); run render instead")
+    gpx = Path(manifest["gpx_path"])
+    if not gpx.is_file():
+        raise PipelineError(f"the GPX file of this run is missing: {gpx}")
+
+    _progress(on_progress, "prepare", 0, 1)
+    prepared = prepare(gpx, use, fetch_labels=False)
+    _progress(on_progress, "prepare", 1, 1)
+    if prepared.timeline.n_frames != manifest.get("n_frames"):
+        raise PipelineError(
+            f"frame count changed ({prepared.timeline.n_frames} != {manifest.get('n_frames')}); run render instead"
+        )
+    width, height = use.video.size()
+    out = _compose_and_encode(paths, prepared, use, Path(out_path), width, height, on_progress)
+    _record_output(manifest, out)
+    write_manifest(paths, manifest)
+    return out
