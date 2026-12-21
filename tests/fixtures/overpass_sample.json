@@ -1,0 +1,54 @@
+{
+  "version": 0.6,
+  "generator": "hand-made test fixture (Overpass-shaped, not a real response)",
+  "elements": [
+    {
+      "type": "node",
+      "id": 1001,
+      "lat": 47.3513,
+      "lon": 8.4918,
+      "tags": {"natural": "peak", "name": "Uetliberg", "ele": "869", "wikidata": "Q000001"}
+    },
+    {
+      "type": "node",
+      "id": 1002,
+      "lat": 47.3380,
+      "lon": 8.4700,
+      "tags": {"natural": "peak", "name": "Hohe Egg"}
+    },
+    {
+      "type": "node",
+      "id": 1003,
+      "lat": 47.3105,
+      "lon": 8.5240,
+      "tags": {"place": "town", "name": "Adliswil", "wikipedia": "de:Adliswil"}
+    },
+    {
+      "type": "node",
+      "id": 1004,
+      "lat": 47.3690,
+      "lon": 8.4380,
+      "tags": {"place": "village", "name": "Waldegg"}
+    },
+    {
+      "type": "way",
+      "id": 2001,
+      "center": {"lat": 47.3900, "lon": 8.4700},
+      "tags": {"natural": "water", "name": "Katzensee", "water": "lake"}
+    },
+    {
+      "type": "node",
+      "id": 1005,
+      "lat": 47.3440,
+      "lon": 8.4600,
+      "tags": {"natural": "saddle", "name": "Sattel"}
+    },
+    {
+      "type": "node",
+      "id": 1006,
+      "lat": 47.3450,
+      "lon": 8.4650,
+      "tags": {"natural": "peak", "ele": "700"}
+    }
+  ]
+}
