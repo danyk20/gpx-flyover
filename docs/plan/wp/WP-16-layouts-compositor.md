@@ -16,10 +16,15 @@ raw frames fast, and stream the result into the encoder. Provide a preview scrip
 |---|---|---|---|
 | title | (0.025, 0.035, 0.45, 0.10) | (0.05, 0.03, 0.62, 0.07) | (0.04, 0.035, 0.60, 0.09) |
 | minimap | (0.815, 0.04, 0.16, 0.285) | (0.70, 0.03, 0.26, 0.146) | (0.74, 0.035, 0.22, 0.22) |
-| stats | (0.025, 0.16, 0.20, 0.50), `columns=2` | (0.04, 0.665, 0.92, 0.15), `columns=4` | (0.04, 0.70, 0.92, 0.10), `columns=4, max_keys=4` |
-| elevation | (0.44, 0.80, 0.535, 0.165) | (0.04, 0.825, 0.92, 0.10) | (0.04, 0.81, 0.92, 0.115) |
-| photo | (0.56, 0.35, 0.40, 0.42) | (0.08, 0.22, 0.84, 0.32) | (0.20, 0.27, 0.60, 0.41) |
-| **attribution_zone** (kept empty) | (0.0, 0.93, 0.43, 0.07) | (0.0, 0.94, 0.75, 0.06) | (0.0, 0.94, 0.65, 0.06) |
+| stats | (0.025, 0.16, 0.20, 0.50), `columns=2` | (0.04, 0.65, 0.92, 0.15), `columns=4` | (0.04, 0.625, 0.92, 0.10), `columns=4, max_keys=4` |
+| elevation | (0.44, 0.80, 0.535, 0.165) | (0.04, 0.81, 0.92, 0.10) | (0.04, 0.735, 0.92, 0.11) |
+| photo | (0.56, 0.35, 0.40, 0.42) | (0.08, 0.22, 0.84, 0.32) | (0.20, 0.27, 0.60, 0.34) |
+| **attribution_zone** (kept empty) | (0.0, 0.855, 0.43, 0.145) | (0.0, 0.915, 1.0, 0.085) | (0.0, 0.855, 1.0, 0.145) |
+
+G3 prep (orchestrator): the zones hold up to 8 credit lines plus Cesium's logo row, about 155 px at a 1080 px
+short side. The renderer scales the credits with the frame and wraps them at 41 % of the width in landscape and
+at the full width otherwise (03 §8), so these fractions hold for every `scale`. G1 measured the `cesium`
+provider's block at 100 px tall and 79 % of the width before wrapping; the widgets above were moved up for it.
 
 `to_pixels`: `Box(round(x·W), round(y·H), round(w·W), round(h·H))`. `layout_for` raises `KeyError` with the valid
 names for an unknown format.

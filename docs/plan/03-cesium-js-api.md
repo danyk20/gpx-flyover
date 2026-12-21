@@ -200,13 +200,22 @@ Python then screenshots immediately; nothing re-renders in between because the d
   `PolylineGeometry({…, colors, colorsPerVertex: true, vertexFormat: Cesium.PolylineColorAppearance.VERTEX_FORMAT})`
   with `PolylineColorAppearance`. If combining it with a depth-fail appearance errors (vertex-format mismatch), drop
   depth-fail on the travelled line only; the marker is always visible anyway.
-* **Sun and shadows:** `globe.enableLighting = lighting.enable && lighting.terrainShading` (G0: Lambert shading at a
-  low December sun made the frame 2.6× darker, mean brightness 38 vs 99, so by default the imagery keeps its
-  photographed light); if `lighting.enable && lighting.shadows`: `viewer.shadows = true`,
-  `viewer.terrainShadows = Cesium.ShadowMode.ENABLED`, `shadowMap.softShadows = true`, `shadowMap.size = 4096`,
-  `shadowMap.darkness = 0.35`. Atmosphere lit by the sun (`scene.atmosphere.dynamicLighting =
-  Cesium.DynamicAtmosphereLightingType.SUNLIGHT`; G0: exists in 1.148.1). `google3d`: imagery has baked-in light, so
-  no tileset shadows; only the sky follows the sun.
+* **Sun and shadows (G3):** `lighting.enable` false → `viewer.shadows = false`, `globe.enableLighting = false`.
+  Otherwise the atmosphere is lit by the sun (`scene.atmosphere.dynamicLighting =
+  Cesium.DynamicAtmosphereLightingType.SUNLIGHT`; G0: exists in 1.148.1) and, with a globe:
+  `globe.enableLighting = true` with relief strength `globe.lambertDiffuseMultiplier` / `globe.vertexShadowDarkness`
+  = 3.5 / 0.45 (soft: flat sunlit ground keeps its photographed light, slopes facing away from the sun darken to
+  45 % at most) or Cesium's defaults 0.9 / 0.3 when `lighting.terrainShading`; `viewer.shadows = lighting.shadows`
+  and, when on, `viewer.terrainShadows = Cesium.ShadowMode.ENABLED`, `shadowMap.softShadows = true`,
+  `shadowMap.size = 4096`, `shadowMap.darkness = 0.8`, `shadowMap.maximumDistance = 10000`.
+  G3 measurements (WP-17 test frame, 2026-12-18T09:00Z, sun 12° high, unlit mean grey 76.5): terrain that casts
+  shadows is always Lambert-shaded by Cesium with the globe's two parameters, even with `enableLighting` off, so
+  Cesium's defaults gave 36.6 and 26.4 with cast shadows at darkness 0.6; the soft relief gives 72.9, and 60.7
+  (79 %) with cast shadows at darkness 0.8. With the terrain only receiving shadows (`RECEIVE_ONLY`), the default
+  sun left the terrain unchanged. Below the Eiger north face at 12:00Z (unlit 78.0): 66.9 relief, 63.1 with cast
+  shadows. Cast shadows cost 0.27 → 0.31 s per 1080p frame and showed no frame-to-frame shimmer.
+  `google3d` (`globe: false`; `viewer.terrainShadows` would throw): the photogrammetry already holds its light and
+  shadows, so `viewer.shadows = false` and only the sky follows the sun.
   The sun follows `frame.utc`, which Python computes from `lighting.mode` (`pipeline.lighting_utc`).
 * **Labels:** `LabelCollection`; text `"▲ Uetliberg 869 m"` for peaks, plain names otherwise; font
   `` `600 ${Math.round(26 * scale)}px "Helvetica Neue", Helvetica, Arial, sans-serif` ``; `FILL_AND_OUTLINE` (white fill,
@@ -223,6 +232,14 @@ Python then screenshots immediately; nothing re-renders in between because the d
 `index.html` styles `.cesium-widget-credits` (G0: confirmed) as a compact block at the bottom-left
 (`left: 10px; bottom: 8px; font: 12px/1.3 Helvetica, Arial, sans-serif; text-shadow: 0 0 3px #000`). HUD layouts keep
 `LayoutSpec.attribution_zone` free. Credits must never be hidden or covered (Cesium ion, Google and swisstopo terms).
+
+G3 prep: the credits scale with the frame and wrap inside the attribution zone. Both containers get
+`zoom: var(--credit-scale)` (Chromium's CSS `zoom` scales fonts, offsets and logo images alike), and `#dataCredits`
+gets `max-width: var(--credit-max-width)`. In `init`, `app.js` sets on `document.documentElement`:
+`--credit-scale = min(width, height) / 1080` and `--credit-max-width = (f · width) / scale − 20` px with `f = 0.41`
+when `width > 1.2 · height` (landscape) and `f = 1.0` otherwise, so the block is at most `f · width − 10·scale` px
+wide on screen. At a 1080 px short side the block is then about 15.6 px per line plus 30 px for the logo row; the
+layouts' zones (WP-16) hold 8 lines.
 
 G0 found that the container shows only logos (Cesium ion; Google Maps on `google3d`), lines such as
 `Upgrade for commercial use.` (an ion token on the free plan) and a `Data attribution` link. Credits created without

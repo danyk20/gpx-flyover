@@ -19,9 +19,9 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | WP-12 | OSM labels | 2 | done | 39 tests incl. live Overpass; OS trust store and retries added at G2 |
 | WP-13 | Photos and timezone | 2 | done | 24 tests; nearest point within the time-chosen pass (G2) |
 | WP-14 | Fake renderer | 2 | done | 11 tests; deterministic frames |
-| WP-15 | Auto-director and occlusion | 3 | todo | |
-| WP-16 | HUD layouts and compositor | 3 | todo | |
-| WP-17 | Cesium scene features | 3 | todo | G0: `terrain_shading`, brightness check |
+| WP-15 | Auto-director and occlusion | 3 | done | 16 tests; demo shot list deterministic per seed, photo hold covered by an orbit |
+| WP-16 | HUD layouts and compositor | 3 | done | 25 tests; previews and real composites reviewed in all three formats |
+| WP-17 | Cesium scene features | 3 | done | 9 offline + 9 browser tests; sun lighting set by the orchestrator at G3 |
 | WP-18 | Work dir, pipeline, resume | 4 | todo | |
 | WP-19 | CLI, presets, doctor | 4 | todo | |
 | WP-20 | End-to-end verification and README | 5 | todo | |
@@ -33,6 +33,7 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | G0 | 2026-12-21 | pass | 89 tests, ruff and contract snapshot green; renderer defaults from the spike written to `config.py`, `01`, `03`, WP-06 and WP-17 (see G0 decisions) |
 | G1 | 2026-12-21 | pass | 248 tests, ruff, contract snapshot green; browser tests for swisstopo, cesium (and google3d via ion by WP-06); demo heights equal the G0 spike to 0.1 m; 1080p H.264 encode verified (see G1 decisions) |
 | G2 | 2026-12-21 | pass | 446 tests, ruff, contract snapshot green; demo metrics in range; camera plan on swisstopo heights: 1,800 poses, no NaN, min clearance 310 m; widget PNGs reviewed; live Overpass test passed (see G2 decisions) |
+| G3 | 2026-12-21 | pass | 496 tests, ruff, contract snapshot green; 12 browser tests (swisstopo, cesium); demo end to end in all three formats: director shots, occlusion, speed colours, sun, label, photo pin and HUD; credits clear of the HUD (see G3 decisions) |
 
 ## Decisions carried into later prompts
 
@@ -148,3 +149,42 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   samples in 1.6 s (190 tile responses, all 200) and a key-path frame renders in 1.3 s with the Google credits. So the
   404 was propagation delay, not Google's EEA rule (that one blocks satellite and 3D tiles with 403).
   `google_tiles_via="ion"` stays the default; the user's key is used with `google_tiles_via="key"`.
+
+### Gate G3 decisions (carry into Wave 4+ prompts)
+
+* Sun lighting (orchestrator, after WP-17's brightness check failed at 34 % of the unlit frame): Cesium Lambert-shades
+  terrain that casts shadows with the globe's `lambertDiffuseMultiplier` / `vertexShadowDarkness`, even when
+  `enableLighting` is off, so raising the shadow darkness could not fix it; with the terrain only receiving shadows, the
+  default sun left the terrain unchanged. New default (03 §7): soft relief 3.5 / 0.45 (flat sunlit ground keeps its
+  photographed light, slopes facing away from the sun darken) and terrain cast shadows at darkness 0.8. Test frame at a
+  12° December sun: 79 % of the unlit brightness (`terrain_shading=True`, Cesium's 0.9 / 0.3: 40 %). Synthetic track
+  below the Eiger north face: 81–87 %, valley in mountain shadow, no shimmer over 16 moving frames; cast shadows cost
+  0.27 → 0.31 s per 1080p frame. `shadows=False` keeps the relief. `LightingConfig` comments updated (no field change).
+* google3d has no globe (`globe: false`), and `viewer.terrainShadows` then throws a `TypeError` (checked on a bare
+  CesiumJS 1.148.1 page): WP-17's first version would have failed every google3d init with the default lighting. Fixed:
+  google3d gets `viewer.shadows = false` and only the sky follows the sun. google3d frames were not re-rendered at G3
+  (quota); WP-20 should render one.
+* WP-15: demo shot list with a photo hold at frames 973–1033: overview 0–4 s, orbit 4–12.1, overview 12.1–18.6, front
+  18.6–31.9, orbit 31.9–34.9 (covers the hold), chase 34.9–42.3, orbit 42.3–49.5, front 49.5–57, overview 57–60. The
+  same in all three formats; seed + 1 gives another list. Occlusion lifts the camera by the line-of-sight deficit
+  / (1 − s), takes a rolling maximum over 1 s, smooths with a Gaussian (σ 0.5 s) and never lowers the camera. Demo plan
+  with director and occlusion on swisstopo heights: no NaN, clearance min 215 m (median 387 m); planning took 3–18 s,
+  mostly height sampling along the lines of sight.
+* WP-16: layout boxes and attribution zones as in the WP-16 table (zones hold 8 credit lines and the logo row).
+  `compose_frames` draws overlays in a thread pool (chunks of 32, frames written in order); widget `draw` methods keep
+  no per-frame state, so this is safe. `scripts/hud_preview.py` writes previews of the three layouts.
+* WP-17: the travelled line takes per-vertex colours, with a depth-fail copy at alpha 0.5 (geometry built with
+  `PolylineMaterialAppearance.VERTEX_FORMAT`); colours survive a pause (test added at G3). Labels: `LabelCollection`
+  with poles, shown up to 15 km and faded from 10 km. Photo pins: round thumbnails (96 px at a 1080 short side) sent as
+  PNG data URLs and decoded before they are added; the tile wait also waits for `Billboard.ready`; the active photo's
+  pin is 1.6× larger; an unreadable photo gives an orange pin and a warning. Missing label or photo heights → warning,
+  nothing drawn. Credits scale with `zoom: var(--credit-scale)` (03 §8); the data-credit offset uses
+  `getBoundingClientRect()` divided by the scale. Accepted deviations: `scene.shadowMap` (the Viewer has no
+  `shadowMap`) and the test-only `gpxfly._lightingState()`.
+* For WP-20: a photo without a capture time shows "--:--" on its card (seen only with the synthetic G3 photo).
+* Tile wait checked: on a fresh page the first frame of a new area equals the next renders of the same pose (camera
+  840 m above the terrain). Cesium's camera collision detection is on (default): a pose below the rendered terrain
+  is lifted to about 1 m above the tiles loaded so far, so the view changes while finer tiles load (seen with a
+  diagnostic camera 39 m underground). The planner's clearance prevents this (demo minimum 215 m); WP-20 should
+  confirm that rendered camera heights equal the planned ones.
+* Housekeeping: diagnostics ran from the scratchpad (copies of the web page); no Chromium processes were left.

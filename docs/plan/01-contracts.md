@@ -357,9 +357,10 @@ class MetricsConfig(_Base):
 class LightingConfig(_Base):
     mode: Literal["real", "fixed", "off"] = "real"
     fixed_local_time: str = "11:00"  # HH:MM local time, used when mode == "fixed"
-    shadows: bool = True  # terrain casts shadows from the sun at the frame's time
-    # False: the imagery keeps its own (photographed) light and only receives cast shadows.
-    # True: Cesium also shades the terrain by sun angle; much darker at low sun (G0: mean brightness 38 vs 99).
+    shadows: bool = True  # terrain casts light shadows from the sun at the frame's time (mountain shadows at a low sun)
+    # False: soft relief shading by sun angle; flat sunlit ground keeps its photographed light, slopes facing away
+    # from the sun darken (G3: 79 % of the unlit brightness at a 12 deg December sun, with cast shadows).
+    # True: Cesium's full Lambert shading; much darker at a low sun (G3: 40 % of the unlit brightness).
     terrain_shading: bool = False
     timezone: str = "auto"  # IANA name, or "auto" = from the track position
 

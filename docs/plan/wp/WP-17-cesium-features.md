@@ -58,6 +58,10 @@ Implement 03 §7 "Features". Keep `state` as the single state object, add `state
    if that property does not exist, `await` an `Image.decode()` of each data URL inside `loadScene` before adding the
    billboard and render twice after `loadScene`). Check the pinned version's reference docs, do not guess.
 6. Remove and rebuild label, pole and pin collections if `loadScene` is called twice.
+7. **Credits scale with the frame (G3 prep, 03 §8).** In `index.html` add `zoom: var(--credit-scale)` to both credit
+   containers and `max-width: var(--credit-max-width)` to `#dataCredits` (defaults `--credit-scale: 1`,
+   `--credit-max-width: 800px` in `:root`); in `init` set both variables from the frame size as 03 §8 says. Keep every
+   other credit rule (never hide or restyle the containers otherwise, keep the mirroring).
 
 ## Tests (`tests/test_cesium_features.py`)
 Offline (default run):
@@ -81,10 +85,18 @@ heading 0, pitch −35, range 1200))`, looking at the vertex):
   `shadowMap.darkness` in steps of 0.05 (up to 0.6) until it is, and report the value you used (Cesium's
   `darkness` is the minimum light level in shadow, so a higher value means lighter shadows).
   With `terrain_shading=True` the frame is darker than the default one (this documents the option).
+  G3 outcome: darkness alone could not reach 75 % (Cesium Lambert-shades terrain that casts shadows); the
+  orchestrator set the soft relief and darkness 0.8 (03 §7), giving 79 %. A test-only `gpxfly._lightingState()`
+  returns `{shadows, terrainShadows, enableLighting, lambert, ambient, darkness}` for the settings test.
 * Label: adding `PlaceLabel("TESTLABEL", "peak", vertex 300 lat/lon, 600.0, 1.0)` changes more than 100 pixels.
 * Photo pin: a pure red 200×200 photo pinned at vertex 300; the frame has more than 50 strongly red pixels
   (r > 200, g < 60, b < 60); with `visible_photos=[0]` the red count is at least 1.8× larger.
 * Save the frames to `tests/output/cesium_features_<name>.jpg` for the G3 review.
+* Credits fit the zones: read `getBoundingClientRect()` of `.cesium-widget-credits` and `#dataCredits` (through the
+  renderer's page, after a rendered frame) and check that both lie inside the layout's attribution zone in pixels:
+  landscape (0.0, 0.855, 0.43, 0.145) at 960×540 and vertical (0.0, 0.915, 1.0, 0.085) at 540×960, with provider
+  `swisstopo` and, when `CESIUM_ION_TOKEN` is set, provider `cesium` (its credits have a very long terrain line that
+  must wrap). Save these frames too.
 * Finally run WP-06's `tests/test_cesium_renderer.py -m cesium` unchanged: it must still pass.
 
 ## Verify

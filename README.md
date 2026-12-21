@@ -13,9 +13,9 @@
 </div>
 
 > **Status: early development.** The design is complete ([PLAN.md](PLAN.md)) and the implementation is being built
-> in waves ([progress](docs/plan/STATUS.md)). Waves 1 and 2 of 5 are done: GPX reading and cleaning, metrics, timeline,
-> camera planning, HUD widgets, map labels, photo matching, video encoding and the CesiumJS renderer core work and are
-> tested. The commands below describe the planned v1; today only
+> in waves ([progress](docs/plan/STATUS.md)). Waves 1 to 3 of 5 are done: GPX reading and cleaning, metrics, timeline,
+> the auto-director camera, HUD layouts, map labels, photo pins, sun lighting, video encoding and the CesiumJS
+> renderer work and are tested. The commands below describe the planned v1; today only
 > `gpxflyover version` works.
 
 ## What it does

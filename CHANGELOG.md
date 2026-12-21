@@ -19,14 +19,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   certificate store (WP-12).
 - Geotagged photos: EXIF time and GPS, time zone lookup, matching to the track and video holds (WP-13).
 - Fake renderer for fast offline tests and previews (WP-14).
+- Auto-director: a seeded, varied shot list (overview, orbit, front, chase) that follows the track's bends and
+  covers photo holds with an orbit, and camera lifting when terrain would hide the athlete (WP-15).
+- HUD layouts for 16:9, 9:16 and 1:1 and a compositor that draws the overlay onto rendered frames in parallel
+  (WP-16).
+- Cesium scene features: track coloured by speed, heart rate, grade or elevation; peak and place labels; round
+  photo pins; data credits that scale with the frame; the sun at the activity's time with soft relief shading and
+  light terrain shadows (WP-17).
 - Implementation plan: `PLAN.md` and `docs/plan/` (agent protocol, frozen contracts, module API, Python ↔ CesiumJS
   contract, 21 work-package specifications, status tracker).
 - Project scaffold managed with uv: package `gpxflyover`, contracts, stubs for every module, synthetic GPX fixtures,
   shared test helpers and a contract-snapshot test (WP-00).
 - CesiumJS headless rendering spike and its report (WP-01).
 - Renderer defaults measured at gate G0: GPU-accelerated headless Chromium, swisstopo terrain sampling level,
-  Google 3D tiles through Cesium ion by default (`renderer.google_tiles_via`), and optional sun-angle terrain
-  shading (`lighting.terrain_shading`).
+  Google 3D tiles through Cesium ion by default (`renderer.google_tiles_via`), and optional full-strength sun-angle
+  terrain shading (`lighting.terrain_shading`).
 - GPX reader with sensor extensions (heart rate, cadence, power, temperature) and route fallback (WP-02).
 - Geodesy and smoothing utilities: distances, bearings, ECEF/ENU, Gaussian and Savitzky-Golay filters,
   elevation gain with hysteresis (WP-03).
