@@ -32,6 +32,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Command line: `render`, `still`, `info`, `compose`, `doctor` and `version`, with presets, a YAML config,
   `--set section.key=value`, progress bars, a render summary, one-line errors and exit code 130 on Ctrl-C
   (WP-19).
+- End-to-end verification (WP-20): real draft renders of the demo track and a synthetic track on swisstopo as
+  tests (including a rerun that opens no browser), `scripts/make_demo_photos.py` for geotagged sample photos along a
+  track, a track-cleaning row in `info`, README images rendered from a public OpenStreetMap hiking route (the
+  Hardergrat above Lake Brienz, walking times modelled), and measured render times.
 - Implementation plan: `PLAN.md` and `docs/plan/` (agent protocol, frozen contracts, module API, Python ↔ CesiumJS
   contract, 21 work-package specifications, status tracker).
 - Project scaffold managed with uv: package `gpxflyover`, contracts, stubs for every module, synthetic GPX fixtures,
@@ -51,3 +55,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   a memory guard and secret redaction in logs (WP-06).
 - Repository setup: MIT licence, README, contributing guide, security policy, EditorConfig, Git attributes,
   pre-commit hooks, GitHub Actions CI, Dependabot and a pull-request template.
+
+### Fixed
+
+- Place labels are stored with each run (`labels.json`). A resumed render reuses them without asking Overpass, so
+  an Overpass outage can no longer change frames already rendered, and a render made during an outage gets its
+  labels (all frames again) once Overpass answers.
+- `google3d`: the track no longer zigzags over forests. Heights sampled on the Photorealistic 3D Tiles surface jump
+  between tree crowns and gaps in the canopy; they are now smoothed along the track before it is drawn.
+- Two renders at the same time no longer fail on the shared browser profile: the second one uses a fresh profile
+  and downloads its tiles again.
+- Error messages no longer end with Playwright's long call log (`-v` still shows everything).
+- Track colours: nearly constant values (route-planner timestamps, a steady heart rate, flat ground) no longer turn
+  measurement noise into a rainbow; each colour mode has a minimum span.
+- Photos left out because they are less than `photos.min_gap_s` apart in the video are now reported.

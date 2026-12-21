@@ -22,7 +22,7 @@ Prove v1 on the demo track with real 3D data: every provider × format as a shor
 1. **Pre-flight.** `uv run --frozen pytest -q`, then `uv run --frozen pytest -m "cesium" -q`; `uv run --frozen
    gpxflyover doctor` (WebGL must not be SwiftShader unless G0 accepted it); `uv run --frozen gpxflyover info
    demo.gpx` matches PLAN.md §1.2 (1,198 points, ≈ 11.7 km, gain ≈ 350 m, hr, cad ×2, running).
-2. **Draft matrix** — 9 clips of 10 s (google3d uses 3 of the ≈ 1,000 monthly sessions):
+2. **Draft matrix** — 9 clips of 10 s (google3d uses 3 sessions of the account's quota; see G5 prep):
    ```bash
    mkdir -p out/review
    for p in swisstopo cesium google3d; do for f in landscape vertical square; do
@@ -74,3 +74,47 @@ Prove v1 on the demo track with real 3D data: every provider × format as a shor
 ## Done when
 All nine draft clips, the photo clip, the full landscape render and the imperial recompose exist and pass QA; the
 performance table and README are written; G5 is recorded in STATUS.md.
+
+## G5 prep (orchestrator, after gate G4)
+
+* Privacy (orchestrator rule): demo renders and tests do not query Overpass around the demo route unless the user
+  agrees; they use `--no-labels` / `labels.enabled = false`. Labels on a real render are checked on a synthetic track
+  inside the fixed public test bbox (47.34, 8.47, 47.36, 8.50). Nothing prints or logs the demo's coordinates:
+  `info` on the demo is shown without its "Bounding box" row. Review images of the demo are committed only if the
+  user agrees (step 8). Decided 2026-12-21: the user allowed labels on demo renders (Overpass receives the demo's
+  bounding box; tests keep labels off), and the README images come from a public route instead of the demo.
+* `scripts/make_demo_photos.py`: the image text is "Photo k" and the local time (HH:MM), never coordinates; the
+  script prints file names, local times and the share of the distance, never coordinates. Add
+  `tests/test_make_demo_photos.py` (synthetic `climb_loop.gpx`: the photos read back with `read_photo_meta` and are
+  matched by GPS at about 25 / 50 / 75 % of the distance).
+* `tests/test_e2e_demo.py`: labels off; the same checks also run on the synthetic `climb_loop.gpx`, so a real-render
+  test exists without the demo file; a rerun must open no renderer. Agents run only
+  `pytest tests/test_e2e_demo.py -m cesium`, never google3d tests.
+* google3d: the user approved about three Google 3D Tiles sessions for G5 (one 10 s draft per format, 2026-12-21).
+  Only the orchestrator renders google3d, once per format. Quota limits differ by plan (no number in the docs).
+* Polish from G4 (fix-up, `cli.py` + `tests/test_cli.py`): `info` printed the track-cleaning INFO log line above its
+  table; it now keeps INFO logs quiet unless `-v` and shows "kept M of N points" as a table row.
+* README (step 8) also covers: Overpass outages (a render with labels can wait about 3.5 minutes, then continues
+  without labels; `doctor` shows Overpass as ⚠; `--no-labels` skips it), exit code 130 and resume after Ctrl-C, and
+  the measured numbers.
+* Camera heights (G3 note): at G5 the orchestrator compares rendered camera heights with the planned ones on the demo
+  (a scratch copy of the web page exposes the viewer, as at G3).
+
+## G5 results (2026-12-21)
+
+* Checks: 618 offline tests, ruff and format clean; browser suite without google3d (see STATUS.md, gate log).
+* Draft matrix: 9 clips (3 providers × 3 formats, 10 s, 100 frames each), 0 incomplete frames, 20 labels, credits
+  of each provider in every frame. ms per frame: swisstopo 75 / 67 / 60, cesium 91 / 64 / 58, google3d 112 / 108 /
+  85 (16:9 / 9:16 / 1:1); google3d spends about 35 s per clip on its first tiles.
+* Photo clip (swisstopo, 9:16, 20 s, three sample photos): two shown, one dropped by `photos.min_gap_s`; holds,
+  cards, pins and orbit shots correct. The drop is now logged (WP-20d).
+* Full render (swisstopo, 16:9, standard, 60 s): 1,800 frames, 126 ms per frame, 5.4 min in all, MP4 157 MB, run
+  directory 1.0 GB; imperial `compose` 91 s without a browser. Camera heights as planned (0.000 m difference),
+  clearance at least 216 m.
+* Problems found and fixed in this wave: labels lost on resume after an Overpass outage (labels.json, WP-20d);
+  google3d track zigzag over forest canopy (smoothing, WP-20d); two renders at once broke on the shared browser
+  profile (lock and fallback, WP-20f); 40-line Playwright call logs in CLI errors (WP-20f); colour noise on
+  near-constant metrics (minimum spans, WP-20g); photos dropped without a message (WP-20d).
+* README images: the Hardergrat (Interlaken Ost – Harder Kulm – Augstmatthorn – Tannhorn – Brienzer Rothorn, 25 km,
+  OpenStreetMap paths, swisstopo heights, modelled times); five JPEGs in `docs/images/`. Details in STATUS.md,
+  "Gate G5 decisions".

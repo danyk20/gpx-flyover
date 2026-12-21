@@ -24,7 +24,7 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | WP-17 | Cesium scene features | 3 | done | 9 offline + 9 browser tests; sun lighting set by the orchestrator at G3 |
 | WP-18 | Work dir, pipeline, resume | 4 | done | 43 tests + 1 slow; resume, repair, Ctrl-C and compose checked through the CLI at G4 |
 | WP-19 | CLI, presets, doctor | 4 | done | 41 tests; `doctor` network rows corrected at G4 |
-| WP-20 | End-to-end verification and README | 5 | todo | |
+| WP-20 | End-to-end verification and README | 5 | done | 9 draft clips, photo clip, full 1080p render, imperial compose; fixes WP-20d (labels on resume, google3d canopy, photo skip log), WP-20f (browser profile lock), WP-20g (colour span); README v1 with Hardergrat images |
 
 ## Gate log
 
@@ -35,6 +35,7 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | G2 | 2026-12-21 | pass | 446 tests, ruff, contract snapshot green; demo metrics in range; camera plan on swisstopo heights: 1,800 poses, no NaN, min clearance 310 m; widget PNGs reviewed; live Overpass test passed (see G2 decisions) |
 | G3 | 2026-12-21 | pass | 496 tests, ruff, contract snapshot green; 12 browser tests (swisstopo, cesium); demo end to end in all three formats: director shots, occlusion, speed colours, sun, label, photo pin and HUD; credits clear of the HUD (see G3 decisions) |
 | G4 | 2026-12-21 | pass | 580 tests, ruff, contract snapshot green; fake-backend E2E through the CLI binary in three formats (size, fps, frame count), resume, partial resume, compose, a real Ctrl-C and `--clean`; demo draft through the CLI on swisstopo: 200 frames, 0 incomplete, a rerun opens no browser; a real Ctrl-C closes Chromium (see G4 decisions) |
+| G5 | 2026-12-21 | pass | 618 tests, ruff and format clean; 15 browser tests (google3d excluded); real renders: 9 draft clips (3 providers × 3 formats, 0 incomplete frames), photo clip, full 1080p render (5.4 min), imperial compose (91 s); camera heights as planned; README v1 with Hardergrat images and measured times. v1 done (see G5 decisions) |
 
 ## Decisions carried into later prompts
 
@@ -227,3 +228,61 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   Python.
 * For WP-20 (polish): `info` prints the track-cleaning INFO log line above its table (three wrapped lines in an
   80-column terminal); quiet INFO logs in `info` unless `-v`, or show the cleaning result as a table row.
+
+### Gate G5 decisions (v1)
+
+* User decisions (2026-12-21): demo renders may send the demo route's bounding box to the public Overpass server for
+  place labels (tests keep labels off). README images: first frames of a synthetic loop (from
+  `tests/fixtures/climb_loop.gpx`); then, at the user's request (the synthetic track looked artificial), frames of a
+  real public route: the Hardergrat from Interlaken Ost over Harder Kulm, Augstmatthorn and Tannhorn to Brienzer
+  Rothorn. Three Google 3D Tiles sessions used (one 10 s draft per format); no further google3d renders without
+  asking.
+* Hardergrat sample (scratch, not committed): route geometry from OpenStreetMap (ODbL). Interlaken Ost → Harder Kulm
+  from the FOSSGIS foot router (routing.openstreetmap.de, 4.71 km); the router's foot profile leaves out the
+  alpine-graded ridge (it snapped 500–800 m beside the summits and detoured to 47.6 km), so the ridge is a shortest
+  path over Overpass `highway=path|footway|steps|track|bridleway` ways through the three summits (each within 2 m of a
+  path node; 20.5 km, mostly `mountain_hiking`, `demanding_mountain_hiking` and `alpine_hiking`). 25.2 km in all,
+  resampled every 5 m. Elevations from the renderer's swisstopo terrain, which are already heights above sea level
+  (Interlaken Ost 567 m, Brienzer Rothorn 2,349 m; a 50 m geoid correction was wrong and was removed). Times from
+  Tobler's hiking function from 06:30 on 18 Jul 2026 (9.2 h, 0.5–6 km/h); not a recording of a person. The GPX stays
+  out of the repository: the pre-commit guard allows GPX files only under `tests/fixtures/`. Five JPEGs in
+  `docs/images/` (783 KB, no EXIF): hero = default auto camera at 42 % (both lakes, Interlaken, peak labels).
+* Draft matrix (demo, 10 s, 10 fps, labels from the cache, Apple M2, ANGLE Metal; ms per frame / wall time):
+  swisstopo 75 / 14 s (16:9), 67 / 12 s (9:16), 60 / 11 s (1:1); cesium 91 / 15 s, 64 / 11 s, 58 / 10 s; google3d
+  112 / 51 s, 108 / 50 s, 85 / 42 s (about 35 s of first-tile loading per clip). All 9 clips: 100 frames,
+  0 incomplete, 20 labels, real sun, the provider's credits in every frame.
+* Full render (demo, swisstopo, landscape, standard, 60 s): 1,800 frames, 126 ms per frame, 3 min 45 s rendering,
+  1 min 23 s compose and H.264 encode, 5.4 min wall, 0 incomplete, MP4 157 MB, run directory 1.0 GB (JPEG frames).
+  Shots: overview, orbit, overview, front, chase, orbit, front, overview; the eased boundary at frame 559 has no jump.
+  `compose --set hud.units=imperial`: 91 s, no browser; on frame 900 the pace (min/mi), altitude (ft) and distance
+  (mi) convert exactly to the metric frame's values. Visual QA passed (terrain, track on the ground, marker,
+  December low-sun shadows, labels readable, HUD plausible, credits). Cosmetic, later: 3D labels can drift under the
+  HUD's title block.
+* Camera check (G3 note): 60 rendered frames of the 60 s plan (chase, front, orbit, overview) on swisstopo: rendered
+  camera heights and positions equal the planned ones (max difference 0.000 m); clearance above the rendered ground
+  min 216 m, median 361 m.
+* Photos (demo, `scripts/make_demo_photos.py`, three photos at 25 / 50 / 75 %): all three match by GPS, but a 20 s
+  video keeps two, because `photos.min_gap_s` (6 s of video) drops the middle one. Holds pause the HUD (distance and
+  time frozen), cards show the capture time, pins and orbit shots are right. The drop was silent; `prepare` now logs
+  "1 of 3 photos skipped: less than photos.min_gap_s …".
+* WP-20d (labels on resume): label data was not part of the scene hash and failed fetches were not cached, so a
+  render made during an Overpass outage kept its unlabelled frames on every rerun. Now `<run>/labels.json` pins the
+  labels the frames were drawn with and the manifest records `labels_digest` / `labels_count`. A resume with stored
+  non-empty labels sends no Overpass request; an empty stored list fetches again and, when labels arrive, renders
+  every frame again; `--no-resume` deletes `labels.json`.
+* google3d canopy (found on the first google3d draft): heights sampled on the Photorealistic 3D Tiles surface jump
+  between tree crowns and gaps, so the track zigzagged over forests. `build_scene` now smooths google3d heights per
+  segment: a 30 m morphological closing on a 0.25 m grid, then a Gaussian (σ 6 m). The vertical and square google3d
+  drafts show a smooth track; the landscape google3d draft predates the fix (a re-render would cost a fourth session).
+* WP-20f (two renders at once): every render used `<cache>/chromium-profile`, and the second Chromium refused the
+  profile ("Failed to create a ProcessSingleton", followed by a 40-line Playwright call log). Now an exclusive
+  non-blocking `flock` on `<cache>/chromium-profile.lock` guards the profile; a busy lock or a failing persistent
+  launch logs one line and uses a fresh browser profile. Checked with two real renders at once. CLI error lines drop
+  Playwright's "Call log:" (`-v` keeps everything).
+* WP-20g (track colours): `track_colors` stretched the 5–95 % range of the metric over the colour ramp, so a
+  near-constant speed (route-planner timestamps, GPX without times) became a rainbow of noise. Minimum spans: speed
+  1 m/s, heart rate 10 bpm, grade 6 %, elevation 20 m; wider real ranges are coloured exactly as before.
+* Documented, not changed: in `camera.mode: auto` the director draws each shot's pitch (chase −40…−28°, overview
+  −55…−45°), so `camera.pitch_deg` only acts with `mode: chase`; `range_m` acts in every mode. Later: centre the
+  director's ranges on `pitch_deg`. With `labels.max_labels` 20 a mountain route gets only peaks (peak priority is
+  3 + elevation in km); the `water` kind also picks up springs and fountains. Later: a per-kind quota.
