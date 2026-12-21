@@ -13,10 +13,10 @@
 </div>
 
 > **Status: early development.** The design is complete ([PLAN.md](PLAN.md)) and the implementation is being built
-> in waves ([progress](docs/plan/STATUS.md)). Waves 1 to 3 of 5 are done: GPX reading and cleaning, metrics, timeline,
-> the auto-director camera, HUD layouts, map labels, photo pins, sun lighting, video encoding and the CesiumJS
-> renderer work and are tested. The commands below describe the planned v1; today only
-> `gpxflyover version` works.
+> in waves ([progress](docs/plan/STATUS.md)). Waves 1 to 4 of 5 are done: GPX reading and cleaning, metrics, timeline,
+> the auto-director camera, HUD layouts, map labels, photo pins, sun lighting, the CesiumJS renderer, video
+> encoding, the resumable render pipeline and the commands below work and are tested. Wave 5 checks
+> full-quality renders with every map provider and finishes this README.
 
 ## What it does
 
@@ -73,7 +73,7 @@ cp .env.example .env          # then paste your CESIUM_ION_TOKEN
 uv run gpxflyover --help
 ```
 
-## Usage (planned v1)
+## Usage
 
 ```bash
 # Inspect a track: distance, climb, pace, heart rate, which map sources cover it
@@ -101,7 +101,7 @@ uv run gpxflyover doctor
 |---|---|---|---|
 | `cesium` | worldwide | Cesium World Terrain + Cesium ion aerial imagery | Cesium ion token |
 | `swisstopo` | Switzerland | swissALTI3D + SWISSIMAGE 10 cm | nothing |
-| `google3d` | many cities and landscapes worldwide | Google Photorealistic 3D Tiles | Cesium ion token (about 1,000 sessions a month on the free plan), or a Google Maps API key with `renderer.google_tiles_via: key` |
+| `google3d` | many cities and landscapes worldwide | Google Photorealistic 3D Tiles | Cesium ion token, or a Google Maps API key with `renderer.google_tiles_via: key`; each render starts one session, which counts against the account's quota |
 
 ### Formats and presets
 

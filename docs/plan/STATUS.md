@@ -22,8 +22,8 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | WP-15 | Auto-director and occlusion | 3 | done | 16 tests; demo shot list deterministic per seed, photo hold covered by an orbit |
 | WP-16 | HUD layouts and compositor | 3 | done | 25 tests; previews and real composites reviewed in all three formats |
 | WP-17 | Cesium scene features | 3 | done | 9 offline + 9 browser tests; sun lighting set by the orchestrator at G3 |
-| WP-18 | Work dir, pipeline, resume | 4 | todo | |
-| WP-19 | CLI, presets, doctor | 4 | todo | |
+| WP-18 | Work dir, pipeline, resume | 4 | done | 43 tests + 1 slow; resume, repair, Ctrl-C and compose checked through the CLI at G4 |
+| WP-19 | CLI, presets, doctor | 4 | done | 41 tests; `doctor` network rows corrected at G4 |
 | WP-20 | End-to-end verification and README | 5 | todo | |
 
 ## Gate log
@@ -34,6 +34,7 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | G1 | 2026-12-21 | pass | 248 tests, ruff, contract snapshot green; browser tests for swisstopo, cesium (and google3d via ion by WP-06); demo heights equal the G0 spike to 0.1 m; 1080p H.264 encode verified (see G1 decisions) |
 | G2 | 2026-12-21 | pass | 446 tests, ruff, contract snapshot green; demo metrics in range; camera plan on swisstopo heights: 1,800 poses, no NaN, min clearance 310 m; widget PNGs reviewed; live Overpass test passed (see G2 decisions) |
 | G3 | 2026-12-21 | pass | 496 tests, ruff, contract snapshot green; 12 browser tests (swisstopo, cesium); demo end to end in all three formats: director shots, occlusion, speed colours, sun, label, photo pin and HUD; credits clear of the HUD (see G3 decisions) |
+| G4 | 2026-12-21 | pass | 580 tests, ruff, contract snapshot green; fake-backend E2E through the CLI binary in three formats (size, fps, frame count), resume, partial resume, compose, a real Ctrl-C and `--clean`; demo draft through the CLI on swisstopo: 200 frames, 0 incomplete, a rerun opens no browser; a real Ctrl-C closes Chromium (see G4 decisions) |
 
 ## Decisions carried into later prompts
 
@@ -188,3 +189,41 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   diagnostic camera 39 m underground). The planner's clearance prevents this (demo minimum 215 m); WP-20 should
   confirm that rendered camera heights equal the planned ones.
 * Housekeeping: diagnostics ran from the scratchpad (copies of the web page); no Chromium processes were left.
+
+### Gate G4 decisions (carry into Wave 5 prompts)
+
+* WP-18 accepted deviations: `_effective_lighting` switches "real" to "fixed" only when the sun is below 2° at the
+  first, middle and last frame; `render_still` also checks provider coverage; `recompose` appends its output to the
+  manifest's `outputs`; the `camera` stage reports progress only when it plans (not when `camera.json` is reused); a
+  resumed render's progress starts at the frames already on disk. `render_still` fetches labels when they are enabled,
+  so a still looks like the video frame (`--no-labels` turns them off). `scene_hash` covers every image in the photo
+  folder, matched or not. `PipelineError` wraps only renderer-stage errors; `prepare` errors propagate, and the CLI
+  shows `FileNotFoundError`, `ValueError`, `KeyError`, validation, provider and encoder errors as one red line.
+* WP-19 accepted deviations: choices use `typing.Literal` (Typer 0.29 has no `click_type`, and click is not a
+  declared dependency; a bad value still exits 2); `info`'s extent is the larger side of the bounding box; the render
+  header's frame count is round(duration × fps).
+* `doctor` network rows (orchestrator): `https://api.cesium.com/` answers 405 to a bare GET (401 without a token on
+  asset endpoints), which the first version showed as ✗ unreachable. Any HTTP answer from the ion API now counts as
+  reachable; file URLs (CesiumJS, `layer.json`, the tile) still need a 2xx answer. An Overpass failure is now ⚠
+  "renders continue without place labels" instead of ✗. Test added with a fake `urlopen`. The browser check passed:
+  ANGLE Metal on the Apple M2.
+* Overpass was down again at G4 (status page: no answer in 20 s, then HTTP 502). Labels degrade cleanly, but a render
+  with labels can wait up to about 3.5 minutes (three attempts with a 60 s timeout, plus 5 s and 15 s pauses) before
+  it continues without them. WP-20: the README's troubleshooting should mention `doctor`'s Overpass row and
+  `--no-labels`.
+* Fake-backend E2E through the CLI binary (synthetic fixture, scratch work dir): a 10 s draft gives 640×360, 360×640
+  and 360×360 at 10 fps with 100 frames each. A rerun renders nothing (2 s, "all frames present"); after 3 frames are
+  deleted only those 3 are rendered; `compose --set hud.units=imperial` leaves the frames untouched (mph, ft and mi
+  checked on a frame); `compose --set camera.seed=3` exits 1 ("scene settings differ … (camera)"). A real SIGINT at
+  frame 64 of a 1080p, 1,800-frame render: exit 130 with the resume message, manifest checkpoint equal to the 64
+  frames on disk, no `.tmp` files, no MP4; the rerun rendered the other 1,736 and encoded 1,800 frames. `--clean`
+  removes the frames, and `compose` then exits 1 ("100 of 100 frame files are missing").
+* Demo through the CLI (swisstopo, `--preview --duration 20 --no-labels`, `out/g4_demo_draft.mp4`): 200 frames
+  rendered in 12 s (67 ms per frame) of 28 s in all, 0 incomplete frames, attribution "© swisstopo" and "Cesium
+  ion", 4.8 MB. A rerun takes 4 s (only `prepare` and `compose`, no browser). `still --at 0.5` (6 s) matches video
+  frame 100 (mean absolute difference 2.5). Contact sheet reviewed: varied shots, coloured track, full HUD. A real
+  SIGINT at frame 40 of a real render: exit 130, Chromium closed (10 processes while rendering, 0 after), manifest
+  saved. Note for tests: a shell `&` job starts with SIGINT ignored, so send the signal to a process started from
+  Python.
+* For WP-20 (polish): `info` prints the track-cleaning INFO log line above its table (three wrapped lines in an
+  80-column terminal); quiet INFO logs in `info` unless `-v`, or show the cleaning result as a table row.

@@ -174,3 +174,16 @@ You are the first WP that calls every module. If another module's behaviour bloc
 valid input), do not edit it: add a failing test that shows the problem, mark it `xfail(strict=True,
 reason="WP-xx: …")`, work around it locally if trivial, and list it under "Contract issues" in your report. The
 orchestrator fixes cross-module problems.
+
+## G4 prep (orchestrator, after gates G2 and G3)
+* Camera heading: pass `moving=_moving_mask(prepared.frames)` to `path_heading`, where `_moving_mask` (private) is
+  True for frames with `phase == Phase.MAIN` and `speed_mps >= 0.5`; a GPS pause then keeps the heading it had
+  instead of following position jitter. Test it on a few hand-made states.
+* Progress for the camera stage: `on_progress("camera", 0, 1)` before planning and `(1, 1)` after (planning the demo
+  with director and occlusion on swisstopo took 3–18 s at G3).
+* Frame files use `cfg.video.frame_ext` (default `"jpg"`); both renderers pick the image format from the suffix and
+  write atomically (`.tmp` + `os.replace`), so a crash never leaves a half-written frame.
+* Wrap only `Exception` subclasses into `PipelineError`. `KeyboardInterrupt` must propagate unchanged; the `finally`
+  block still saves the manifest and the `with` block still closes the renderer (and its browser).
+* The slow demo test calls `prepare(demo_gpx, cfg, fetch_labels=False)`: tests never query Overpass around the user's
+  route. No test opens a browser or uses the network.

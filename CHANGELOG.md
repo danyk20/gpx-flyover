@@ -26,6 +26,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Cesium scene features: track coloured by speed, heart rate, grade or elevation; peak and place labels; round
   photo pins; data credits that scale with the frame; the sun at the activity's time with soft relief shading and
   light terrain shadows (WP-17).
+- Resumable render pipeline: run directories keyed by a scene hash, atomic frame and manifest writes, resume
+  after an interruption or a crash, a repair pass for frames whose tiles had not finished loading, a reusable
+  camera plan, overlay re-compose without re-rendering, and single stills (WP-18).
+- Command line: `render`, `still`, `info`, `compose`, `doctor` and `version`, with presets, a YAML config,
+  `--set section.key=value`, progress bars, a render summary, one-line errors and exit code 130 on Ctrl-C
+  (WP-19).
 - Implementation plan: `PLAN.md` and `docs/plan/` (agent protocol, frozen contracts, module API, Python ↔ CesiumJS
   contract, 21 work-package specifications, status tracker).
 - Project scaffold managed with uv: package `gpxflyover`, contracts, stubs for every module, synthetic GPX fixtures,

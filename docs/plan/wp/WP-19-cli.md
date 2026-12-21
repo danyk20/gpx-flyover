@@ -79,7 +79,8 @@ key or an empty path part → `ValueError` naming the item (the command turns it
      of the configured version, `https://api.cesium.com/`, swisstopo `layer.json`, one SWISSIMAGE tile, the Overpass
      `status` endpoint.
   6. HUD fonts found (`resolve_font_paths`).
-  7. A note on the Google 3D Tiles quota (≈ 1,000 sessions per month on the free ion plan; one per render).
+  7. A note on the Google 3D Tiles quota: each `google3d` render starts one session, which counts against the
+     Cesium ion or Google Maps Platform quota of the account (no number: limits differ by plan).
   Exit code 1 if any ✗ in ffmpeg or the browser, else 0.
 
 `__main__.py`: `from gpxflyover.cli import main` and `main()`, so `uv run python -m gpxflyover` works too.
@@ -117,3 +118,14 @@ uv run --frozen gpxflyover info tests/fixtures/climb_loop.gpx
 uv run --frozen gpxflyover doctor --no-network
 uv run --frozen ruff check src/gpxflyover/cli.py src/gpxflyover/__main__.py tests/test_cli.py
 ```
+
+## G4 prep (orchestrator, after gates G2 and G3)
+* HTTPS: Python's default TLS fails on this Mac (python.org build without CA certificates). Every `doctor` network
+  check uses `urllib.request.urlopen(request, timeout=5, context=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT))`
+  with the User-Agent `gpxflyover/<version>` (as `enrich/osm_labels.py` does).
+* Ctrl-C during `render` or `still`: catch `KeyboardInterrupt` in the command, print
+  `interrupted; run the same command again to resume` (render) or `interrupted` (still) on stderr and exit with code
+  130. The pipeline's `with` block closes the renderer and its browser.
+* Tests never load the repository's `.env`: every test that runs a command first does `monkeypatch.chdir(tmp_path)`
+  and removes `CESIUM_ION_TOKEN` and `GOOGLE_MAPS_API_KEY` from the environment unless it sets a fake value itself.
+* No test opens a browser or uses the network (`doctor` tests pass `--no-browser --no-network`).
