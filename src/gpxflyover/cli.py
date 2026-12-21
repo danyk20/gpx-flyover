@@ -138,6 +138,19 @@ def _verbose(ctx: typer.Context) -> bool:
     return bool((ctx.obj or {}).get("verbose", False))
 
 
+@contextmanager
+def _quiet_info_logs(ctx: typer.Context) -> Iterator[None]:
+    """Hide INFO records of the "gpxflyover" logger unless -v was given; restore the level afterwards."""
+    logger = logging.getLogger("gpxflyover")
+    previous = logger.level
+    if not _verbose(ctx):
+        logger.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        logger.setLevel(previous)
+
+
 def _error_message(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(
@@ -529,6 +542,7 @@ def _info_rows(gpx: Path, photos: Path | None) -> list[tuple[str, str]]:
     else:
         cadence = _fmt(format_cadence(summary.cad_avg, resolve_cadence_multiplier(track.activity_type)))
     rows.append(("Average cadence", cadence))
+    rows.append(("Cleaning", f"kept {len(track)} of {len(raw.points)} points"))
     segments = int(np.unique(track.segment).size)
     rows.extend(
         [
@@ -579,7 +593,7 @@ def info(
     photos: _PhotosOpt = None,
 ) -> None:
     """Describe a GPX track (no rendering, no network)."""
-    with _friendly_errors(_verbose(ctx)):
+    with _friendly_errors(_verbose(ctx)), _quiet_info_logs(ctx):
         rows = _info_rows(gpx, photos)
     table = Table(title=f"{escape(gpx.name)}", show_header=False, title_justify="left")
     table.add_column(style="bold")

@@ -6,6 +6,7 @@ raises NotImplementedError (WP-18 not merged).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +17,9 @@ from typer.testing import CliRunner
 
 from gpxflyover import cli, pipeline, workdir
 from gpxflyover.config import AppConfig
+from gpxflyover.io.gpx_reader import read_gpx
 from gpxflyover.pipeline import PipelineError
+from gpxflyover.processing.clean import clean_track
 from gpxflyover.video.encoder import probe_video
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -299,6 +302,41 @@ def test_info_with_empty_photo_folder(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "Photos found" in result.output
     assert "Not placed" in result.output
+
+
+def test_info_shows_cleaning_row_and_hides_cleaning_log(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="gpxflyover")
+    kept = len(clean_track(read_gpx(CLIMB)))
+    total = len(read_gpx(CLIMB).points)
+    caplog.clear()  # the expected values above run clean_track themselves and log
+    result = runner.invoke(cli.app, ["info", str(CLIMB)])
+    assert result.exit_code == 0, result.output
+    assert "Cleaning" in result.output
+    assert f"kept {kept} of {total} points" in result.output
+    assert not [record for record in caplog.records if "track cleaning" in record.getMessage()]
+
+
+def test_info_with_verbose_flag_shows_cleaning_log(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="gpxflyover")
+    result = runner.invoke(cli.app, ["-v", "info", str(CLIMB)])
+    assert result.exit_code == 0, result.output
+    assert any("track cleaning" in record.getMessage() for record in caplog.records)
+
+
+def test_info_restores_gpxflyover_logger_level() -> None:
+    logger = logging.getLogger("gpxflyover")
+    before = logger.level
+    try:
+        # main() sets INFO at start-up; the root callback then sets INFO (no -v) or DEBUG (-v) for the whole run.
+        logger.setLevel(logging.INFO)
+        result = runner.invoke(cli.app, ["info", str(CLIMB)])
+        assert result.exit_code == 0, result.output
+        assert logger.level == logging.INFO
+        result = runner.invoke(cli.app, ["-v", "info", str(CLIMB)])
+        assert result.exit_code == 0, result.output
+        assert logger.level == logging.DEBUG
+    finally:
+        logger.setLevel(before)
 
 
 # ---------------------------------------------------------------- compose
