@@ -1,0 +1,36 @@
+# Install once per clone:   uvx pre-commit install
+# Check all files:          uvx pre-commit run --all-files
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.gpx$
+      - id: end-of-file-fixer
+        exclude: \.gpx$
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1024"]
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      # ruff runs through uv, so it is exactly the version pinned in uv.lock
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check --force-exclude --fix
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --frozen ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: no-secrets-or-personal-tracks
+        name: block .env files and personal GPX tracks
+        entry: never commit .env files or GPX tracks outside tests/fixtures/
+        language: fail
+        files: '(^|/)\.env$|^(?!tests/fixtures/).*\.gpx$'

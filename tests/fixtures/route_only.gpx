@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="fixtures" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+<rte><name>Route only</name>
+<rtept lat="46.0000000" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0000899" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0001799" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0002698" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0003597" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0004497" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0005396" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0006295" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0007195" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0008094" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0008993" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0009893" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0010792" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0011691" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0012590" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0013490" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0014389" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0015288" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0016188" lon="7.0000000"><ele>1000.00</ele></rtept>
+<rtept lat="46.0017087" lon="7.0000000"><ele>1000.00</ele></rtept>
+</rte>
+</gpx>

@@ -1,0 +1,965 @@
+{
+  "gpxflyover.camera.director": {
+    "constants": {
+      "SHOT_WEIGHTS": "dict"
+    },
+    "functions": {
+      "curvature_deg_per_s": "(heading_deg: 'np.ndarray', fps: 'int') -> 'np.ndarray'",
+      "make_shot_list": "(n_frames: 'int', fps: 'int', cfg: 'CameraConfig', heading_deg: 'np.ndarray', hold_ranges: 'list[tuple[int, int]]') -> 'list[Shot]'"
+    }
+  },
+  "gpxflyover.camera.occlusion": {
+    "functions": {
+      "avoid_occlusion": "(cam_lat: 'np.ndarray', cam_lon: 'np.ndarray', cam_h: 'np.ndarray', tgt_lat: 'np.ndarray', tgt_lon: 'np.ndarray', tgt_h: 'np.ndarray', sampler: 'HeightSampler', fps: 'int', samples: 'int' = 6, margin_m: 'float' = 15.0, stride: 'int' = 3) -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.camera.planner": {
+    "functions": {
+      "enforce_clearance": "(cam_lat: 'np.ndarray', cam_lon: 'np.ndarray', cam_h: 'np.ndarray', sampler: 'HeightSampler', min_clearance_m: 'float', fps: 'int', stride: 'int' = 1) -> 'np.ndarray'",
+      "path_heading": "(lat: 'np.ndarray', lon: 'np.ndarray', fps: 'int', cfg: 'CameraConfig', moving: 'np.ndarray | None' = None) -> 'np.ndarray'",
+      "plan_camera": "(frames: 'list[FrameState]', cfg: 'CameraConfig', sampler: 'HeightSampler', width: 'int', height: 'int', shots: 'list[Shot] | None' = None) -> 'list[CameraPose]'"
+    }
+  },
+  "gpxflyover.camera.rig": {
+    "functions": {
+      "blend_rig": "(a: 'RigParams', b: 'RigParams', w: 'float') -> 'RigParams'",
+      "camera_position": "(rig: 'RigParams') -> 'tuple[float, float, float]'",
+      "fit_range_m": "(extent_m: 'float', fov_deg: 'float', aspect: 'float', margin: 'float' = 1.15) -> 'float'",
+      "look_angles": "(cam_lat: 'float', cam_lon: 'float', cam_h: 'float', tgt_lat: 'float', tgt_lon: 'float', tgt_h: 'float') -> 'tuple[float, float]'"
+    }
+  },
+  "gpxflyover.camera.shots": {
+    "classes": {
+      "ShotContext": {
+        "fields": {
+          "aspect": "float",
+          "center_h": "float",
+          "center_lat": "float",
+          "center_lon": "float",
+          "cfg": "CameraConfig",
+          "extent_m": "float",
+          "fps": "int",
+          "heading_deg": "np.ndarray",
+          "lat": "np.ndarray",
+          "lon": "np.ndarray",
+          "range_m": "float",
+          "target_h": "np.ndarray"
+        },
+        "methods": {
+          "__init__": "(self, fps: 'int', lat: 'np.ndarray', lon: 'np.ndarray', target_h: 'np.ndarray', heading_deg: 'np.ndarray', center_lat: 'float', center_lon: 'float', center_h: 'float', extent_m: 'float', range_m: 'float', aspect: 'float', cfg: 'CameraConfig') -> None"
+        }
+      }
+    },
+    "functions": {
+      "auto_range_m": "(extent_m: 'float') -> 'float'",
+      "shot_rigs": "(shot: 'Shot', ctx: 'ShotContext', start: 'int', stop: 'int') -> 'list[RigParams]'"
+    }
+  },
+  "gpxflyover.cli": {
+    "constants": {
+      "app": "Typer"
+    },
+    "functions": {
+      "main": "() -> 'None'",
+      "parse_set_options": "(items: 'list[str]') -> 'dict[str, Any]'"
+    }
+  },
+  "gpxflyover.config": {
+    "classes": {
+      "AppConfig": {
+        "fields": {
+          "camera": "<class 'gpxflyover.config.CameraConfig'>",
+          "hud": "<class 'gpxflyover.config.HudConfig'>",
+          "labels": "<class 'gpxflyover.config.LabelsConfig'>",
+          "lighting": "<class 'gpxflyover.config.LightingConfig'>",
+          "metrics": "<class 'gpxflyover.config.MetricsConfig'>",
+          "photos": "<class 'gpxflyover.config.PhotosConfig'>",
+          "renderer": "<class 'gpxflyover.config.RendererConfig'>",
+          "timeline": "<class 'gpxflyover.config.TimelineConfig'>",
+          "track_style": "<class 'gpxflyover.config.TrackStyleConfig'>",
+          "video": "<class 'gpxflyover.config.VideoConfig'>",
+          "work_dir": "<class 'pathlib._local.Path'>"
+        }
+      },
+      "CameraConfig": {
+        "fields": {
+          "avoid_occlusion": "<class 'bool'>",
+          "fov_deg": "<class 'float'>",
+          "heading_smoothing_s": "<class 'float'>",
+          "min_clearance_m": "<class 'float'>",
+          "mode": "typing.Literal['auto', 'chase', 'side', 'front', 'orbit', 'overview']",
+          "orbit_deg_per_s": "<class 'float'>",
+          "pitch_deg": "<class 'float'>",
+          "position_smoothing_s": "<class 'float'>",
+          "range_m": "float | None",
+          "seed": "<class 'int'>",
+          "shot_max_s": "<class 'float'>",
+          "shot_min_s": "<class 'float'>",
+          "transition_s": "<class 'float'>"
+        }
+      },
+      "HudConfig": {
+        "fields": {
+          "debug": "<class 'bool'>",
+          "enabled": "<class 'bool'>",
+          "font_bold": "pathlib._local.Path | None",
+          "font_regular": "pathlib._local.Path | None",
+          "hr_max": "float | None",
+          "show_elevation": "<class 'bool'>",
+          "show_minimap": "<class 'bool'>",
+          "speed_mode": "typing.Literal['auto', 'pace', 'speed']",
+          "stats": "list[str]",
+          "subtitle": "str | None",
+          "title": "str | None",
+          "units": "typing.Literal['metric', 'imperial']"
+        }
+      },
+      "LabelsConfig": {
+        "fields": {
+          "enabled": "<class 'bool'>",
+          "kinds": "list[str]",
+          "max_distance_m": "<class 'float'>",
+          "max_labels": "<class 'int'>",
+          "overpass_url": "<class 'str'>"
+        }
+      },
+      "LightingConfig": {
+        "fields": {
+          "fixed_local_time": "<class 'str'>",
+          "mode": "typing.Literal['real', 'fixed', 'off']",
+          "shadows": "<class 'bool'>",
+          "terrain_shading": "<class 'bool'>",
+          "timezone": "<class 'str'>"
+        }
+      },
+      "MetricsConfig": {
+        "fields": {
+          "elevation_window_s": "<class 'float'>",
+          "gain_threshold_m": "<class 'float'>",
+          "grade_window_m": "<class 'float'>",
+          "min_pause_s": "<class 'float'>",
+          "moving_speed_kmh": "<class 'float'>",
+          "speed_window_s": "<class 'float'>"
+        }
+      },
+      "PhotosConfig": {
+        "fields": {
+          "display_s": "<class 'float'>",
+          "folder": "pathlib._local.Path | None",
+          "hold_s": "<class 'float'>",
+          "max_distance_m": "<class 'float'>",
+          "max_photos": "<class 'int'>",
+          "min_gap_s": "<class 'float'>",
+          "time_offset_s": "<class 'float'>"
+        }
+      },
+      "RendererConfig": {
+        "fields": {
+          "backend": "typing.Literal['cesium', 'fake']",
+          "browser_args": "list[str]",
+          "browser_channel": "typing.Literal['default', 'chromium', 'chrome']",
+          "cesium_version": "<class 'str'>",
+          "google_tiles_via": "typing.Literal['ion', 'key']",
+          "headless": "<class 'bool'>",
+          "persistent_cache": "<class 'bool'>",
+          "provider": "typing.Literal['cesium', 'swisstopo', 'google3d']",
+          "quality": "typing.Literal['draft', 'standard', 'high']",
+          "stable_iterations": "<class 'int'>",
+          "tile_timeout_s": "<class 'float'>",
+          "track_offset_m": "<class 'float'>"
+        }
+      },
+      "TimelineConfig": {
+        "fields": {
+          "compress_pauses": "<class 'bool'>",
+          "pacing": "typing.Literal['time', 'distance']",
+          "pause_factor": "<class 'float'>"
+        }
+      },
+      "TrackStyleConfig": {
+        "fields": {
+          "color_by": "typing.Literal['solid', 'speed', 'hr', 'grade', 'elevation']",
+          "show_remaining": "<class 'bool'>",
+          "width_px": "<class 'float'>"
+        }
+      },
+      "VideoConfig": {
+        "fields": {
+          "codec": "typing.Literal['libx264', 'h264_videotoolbox']",
+          "crf": "<class 'int'>",
+          "duration_s": "<class 'float'>",
+          "format": "typing.Literal['landscape', 'vertical', 'square']",
+          "fps": "<class 'int'>",
+          "frame_ext": "typing.Literal['jpg', 'png']",
+          "height": "int | None",
+          "jpeg_quality": "<class 'int'>",
+          "scale": "<class 'float'>",
+          "width": "int | None",
+          "x264_preset": "<class 'str'>"
+        },
+        "methods": {
+          "size": "(self) -> 'tuple[int, int]'"
+        }
+      }
+    },
+    "constants": {
+      "FORMAT_SIZES": "dict"
+    },
+    "functions": {
+      "available_presets": "() -> 'list[str]'",
+      "deep_merge": "(base: 'dict[str, Any]', override: 'dict[str, Any]') -> 'dict[str, Any]'",
+      "load_config": "(path: 'Path | None' = None, *, presets: 'list[str] | None' = None, overrides: 'dict[str, Any] | None' = None) -> 'AppConfig'",
+      "load_preset": "(name: 'str') -> 'dict[str, Any]'"
+    }
+  },
+  "gpxflyover.enrich.osm_labels": {
+    "functions": {
+      "build_overpass_query": "(bbox: 'tuple[float, float, float, float]', kinds: 'list[str]', timeout_s: 'int' = 50) -> 'str'",
+      "fetch_osm_labels": "(bbox: 'tuple[float, float, float, float]', kinds: 'list[str]', overpass_url: 'str', cache_dir: 'Path', timeout_s: 'float' = 60.0) -> 'list[PlaceLabel]'",
+      "parse_overpass_json": "(data: 'dict[str, Any]') -> 'list[PlaceLabel]'",
+      "select_labels": "(labels: 'list[PlaceLabel]', track_lat: 'np.ndarray', track_lon: 'np.ndarray', max_labels: 'int', max_distance_m: 'float', min_separation_m: 'float' = 400.0) -> 'list[PlaceLabel]'"
+    }
+  },
+  "gpxflyover.enrich.photos": {
+    "classes": {
+      "PhotoMeta": {
+        "fields": {
+          "height": "int",
+          "lat": "float | None",
+          "lon": "float | None",
+          "path": "Path",
+          "taken_local": "datetime | None",
+          "utc_offset": "timedelta | None",
+          "width": "int"
+        },
+        "methods": {
+          "__init__": "(self, path: 'Path', taken_local: 'datetime | None', utc_offset: 'timedelta | None', lat: 'float | None', lon: 'float | None', width: 'int', height: 'int') -> None"
+        }
+      }
+    },
+    "constants": {
+      "PHOTO_SUFFIXES": "tuple"
+    },
+    "functions": {
+      "find_photos": "(folder: 'Path') -> 'list[Path]'",
+      "load_photo_image": "(path: 'Path', max_w: 'int', max_h: 'int') -> 'Image.Image'",
+      "make_holds": "(photos: 'list[Photo]', hold_s: 'float') -> 'list[Hold]'",
+      "match_photos": "(metas: 'list[PhotoMeta]', track: 'Track', tz: 'tzinfo | None', cfg: 'PhotosConfig') -> 'list[Photo]'",
+      "read_photo_meta": "(path: 'Path') -> 'PhotoMeta'",
+      "thin_photos": "(photos: 'list[Photo]', min_gap_track_s: 'float') -> 'list[Photo]'"
+    }
+  },
+  "gpxflyover.enrich.timezone": {
+    "functions": {
+      "resolve_timezone": "(setting: 'str', lat: 'float', lon: 'float') -> 'ZoneInfo'",
+      "timezone_for": "(lat: 'float', lon: 'float') -> 'ZoneInfo'"
+    }
+  },
+  "gpxflyover.frames": {
+    "functions": {
+      "build_frame_states": "(track: 'Track', metrics: 'Metrics', timeline: 'Timeline', photo_display_s: 'float' = 3.5, fade_s: 'float' = 0.3) -> 'list[FrameState]'",
+      "interpolate_at": "(t: 'np.ndarray', values: 'np.ndarray', tq: 'np.ndarray', max_gap_s: 'float' = 10.0) -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.geo": {
+    "constants": {
+      "EARTH_RADIUS_M": "float",
+      "WGS84_A": "float",
+      "WGS84_F": "float"
+    },
+    "functions": {
+      "angle_diff_deg": "(a: 'ArrayLike', b: 'ArrayLike') -> 'np.ndarray'",
+      "bbox": "(lat: 'np.ndarray', lon: 'np.ndarray', margin_m: 'float' = 0.0) -> 'tuple[float, float, float, float]'",
+      "cumulative_distance_m": "(lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'",
+      "destination_point": "(lat: 'ArrayLike', lon: 'ArrayLike', bearing_deg: 'ArrayLike', distance_m: 'ArrayLike') -> 'tuple[np.ndarray, np.ndarray]'",
+      "ecef_to_geodetic": "(x: 'ArrayLike', y: 'ArrayLike', z: 'ArrayLike') -> 'tuple[np.ndarray, np.ndarray, np.ndarray]'",
+      "enu_to_geodetic": "(e: 'ArrayLike', n: 'ArrayLike', u: 'ArrayLike', lat0: 'float', lon0: 'float', h0: 'float') -> 'tuple[np.ndarray, np.ndarray, np.ndarray]'",
+      "geodetic_to_ecef": "(lat: 'ArrayLike', lon: 'ArrayLike', h: 'ArrayLike') -> 'tuple[np.ndarray, np.ndarray, np.ndarray]'",
+      "geodetic_to_enu": "(lat: 'ArrayLike', lon: 'ArrayLike', h: 'ArrayLike', lat0: 'float', lon0: 'float', h0: 'float') -> 'tuple[np.ndarray, np.ndarray, np.ndarray]'",
+      "haversine_m": "(lat1: 'ArrayLike', lon1: 'ArrayLike', lat2: 'ArrayLike', lon2: 'ArrayLike') -> 'np.ndarray'",
+      "initial_bearing_deg": "(lat1: 'ArrayLike', lon1: 'ArrayLike', lat2: 'ArrayLike', lon2: 'ArrayLike') -> 'np.ndarray'",
+      "local_xy_m": "(lat: 'ArrayLike', lon: 'ArrayLike', lat0: 'float', lon0: 'float') -> 'tuple[np.ndarray, np.ndarray]'",
+      "unwrap_deg": "(angles: 'np.ndarray') -> 'np.ndarray'",
+      "wrap_deg": "(angle: 'ArrayLike') -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.hud.base": {
+    "classes": {
+      "Box": {
+        "fields": {
+          "h": "int",
+          "w": "int",
+          "x": "int",
+          "y": "int"
+        },
+        "methods": {
+          "__init__": "(self, x: 'int', y: 'int', w: 'int', h: 'int') -> None"
+        }
+      },
+      "HudContext": {
+        "fields": {
+          "cadence_multiplier": "float",
+          "height": "int",
+          "hr_max": "float | None",
+          "metrics": "Metrics",
+          "photos": "list[Photo]",
+          "speed_mode": "str",
+          "stats": "list[str]",
+          "subtitle": "str | None",
+          "theme": "Theme",
+          "title": "str | None",
+          "track": "Track",
+          "tz": "tzinfo | None",
+          "units": "str",
+          "width": "int"
+        },
+        "methods": {
+          "__init__": "(self, width: 'int', height: 'int', track: 'Track', metrics: 'Metrics', theme: 'Theme', units: 'str', speed_mode: 'str', cadence_multiplier: 'float', hr_max: 'float | None', title: 'str | None', subtitle: 'str | None', tz: 'tzinfo | None', photos: 'list[Photo]' = <factory>, stats: 'list[str]' = <factory>) -> None"
+        }
+      },
+      "Theme": {
+        "fields": {
+          "accent": "RGBA",
+          "corner_radius": "int",
+          "font_bold": "Path | None",
+          "font_regular": "Path | None",
+          "muted": "RGBA",
+          "padding": "int",
+          "panel": "RGBA",
+          "scale": "float",
+          "shadow": "RGBA",
+          "text": "RGBA",
+          "track_rest": "RGBA"
+        },
+        "methods": {
+          "__init__": "(self, font_regular: 'Path | None', font_bold: 'Path | None', scale: 'float' = 1.0, text: 'RGBA' = (255, 255, 255, 255), muted: 'RGBA' = (255, 255, 255, 170), panel: 'RGBA' = (12, 16, 22, 150), accent: 'RGBA' = (255, 107, 53, 255), track_rest: 'RGBA' = (255, 255, 255, 120), shadow: 'RGBA' = (0, 0, 0, 110), corner_radius: 'int' = 16, padding: 'int' = 18) -> None",
+          "px": "(self, value: 'float') -> 'int'"
+        }
+      },
+      "Widget": {
+        "methods": {
+          "__init__": "(self, box: 'Box', options: 'dict[str, Any] | None' = None) -> 'None'",
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      }
+    },
+    "constants": {
+      "RGBA": "GenericAlias"
+    }
+  },
+  "gpxflyover.hud.compositor": {
+    "classes": {
+      "DebugWidget": {
+        "methods": {
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      },
+      "HudCompositor": {
+        "methods": {
+          "__init__": "(self, layout: 'LayoutSpec', ctx: 'HudContext', enabled: 'set[str] | None' = None) -> 'None'",
+          "composite": "(self, frame: 'Image.Image', state: 'FrameState') -> 'Image.Image'",
+          "render_overlay": "(self, state: 'FrameState') -> 'Image.Image'"
+        }
+      }
+    },
+    "constants": {
+      "WIDGETS": "dict"
+    },
+    "functions": {
+      "build_hud_context": "(track: 'Track', metrics: 'Metrics', photos: 'list[Photo]', cfg: 'HudConfig', width: 'int', height: 'int', tz: 'tzinfo | None') -> 'HudContext'",
+      "compose_frames": "(frame_paths: 'Sequence[Path]', states: 'Sequence[FrameState]', compositor: 'HudCompositor | None', writer: 'FfmpegWriter', workers: 'int' = 1, on_progress: 'Callable[[int, int], None] | None' = None) -> 'None'"
+    }
+  },
+  "gpxflyover.hud.fonts": {
+    "constants": {
+      "BOLD_CANDIDATES": "tuple",
+      "REGULAR_CANDIDATES": "tuple"
+    },
+    "functions": {
+      "get_font": "(path: 'Path | None', size_px: 'int') -> 'ImageFont.FreeTypeFont | ImageFont.ImageFont'",
+      "resolve_font_paths": "(regular: 'Path | None' = None, bold: 'Path | None' = None) -> 'tuple[Path | None, Path | None]'"
+    }
+  },
+  "gpxflyover.hud.layouts": {
+    "classes": {
+      "LayoutSpec": {
+        "fields": {
+          "attribution_zone": "tuple[float, float, float, float]",
+          "name": "str",
+          "placements": "tuple[WidgetPlacement, ...]"
+        },
+        "methods": {
+          "__init__": "(self, name: 'str', placements: 'tuple[WidgetPlacement, ...]', attribution_zone: 'tuple[float, float, float, float]') -> None"
+        }
+      },
+      "WidgetPlacement": {
+        "fields": {
+          "box": "tuple[float, float, float, float]",
+          "options": "dict[str, Any]",
+          "widget": "str"
+        },
+        "methods": {
+          "__init__": "(self, widget: 'str', box: 'tuple[float, float, float, float]', options: 'dict[str, Any]' = <factory>) -> None"
+        }
+      }
+    },
+    "constants": {
+      "LAYOUTS": "dict"
+    },
+    "functions": {
+      "layout_for": "(format_name: 'str') -> 'LayoutSpec'",
+      "to_pixels": "(box: 'tuple[float, float, float, float]', width: 'int', height: 'int') -> 'Box'"
+    }
+  },
+  "gpxflyover.hud.theme": {
+    "constants": {
+      "COLOR_STOPS": "dict",
+      "HR_ZONE_COLORS": "dict"
+    },
+    "functions": {
+      "colormap": "(values01: 'np.ndarray', name: 'str') -> 'np.ndarray'",
+      "make_theme": "(cfg: 'HudConfig', width: 'int', height: 'int') -> 'Theme'",
+      "normalize_for_coloring": "(values: 'np.ndarray', lo_pct: 'float' = 5.0, hi_pct: 'float' = 95.0, symmetric: 'bool' = False) -> 'np.ndarray'",
+      "rounded_panel": "(size: 'tuple[int, int]', theme: 'Theme', radius: 'int | None' = None, fill: 'RGBA | None' = None) -> 'Image.Image'",
+      "track_colors": "(track: 'Track', metrics: 'Metrics', color_by: 'str') -> 'np.ndarray | None'"
+    }
+  },
+  "gpxflyover.hud.units": {
+    "constants": {
+      "Formatted": "GenericAlias"
+    },
+    "functions": {
+      "format_cadence": "(value: 'float', multiplier: 'float') -> 'Formatted'",
+      "format_clock": "(utc: 'datetime | None', tz: 'tzinfo | None') -> 'str'",
+      "format_distance": "(m: 'float', units: 'str') -> 'Formatted'",
+      "format_duration": "(s: 'float') -> 'str'",
+      "format_elevation": "(m: 'float', units: 'str') -> 'Formatted'",
+      "format_grade": "(pct: 'float') -> 'Formatted'",
+      "format_hr": "(bpm: 'float') -> 'Formatted'",
+      "format_pace": "(speed_mps: 'float', units: 'str') -> 'Formatted'",
+      "format_power": "(watts: 'float') -> 'Formatted'",
+      "format_speed": "(speed_mps: 'float', units: 'str') -> 'Formatted'",
+      "format_temp": "(celsius: 'float', units: 'str') -> 'Formatted'",
+      "format_vspeed": "(m_per_h: 'float', units: 'str') -> 'Formatted'",
+      "hr_zone": "(bpm: 'float', hr_max: 'float | None') -> 'int'",
+      "resolve_cadence_multiplier": "(activity_type: 'str | None') -> 'float'",
+      "resolve_speed_mode": "(mode: 'str', activity_type: 'str | None') -> 'str'"
+    }
+  },
+  "gpxflyover.hud.widgets.elevation": {
+    "classes": {
+      "ElevationProfileWidget": {
+        "methods": {
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      }
+    }
+  },
+  "gpxflyover.hud.widgets.minimap": {
+    "classes": {
+      "MinimapWidget": {
+        "methods": {
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      }
+    }
+  },
+  "gpxflyover.hud.widgets.photo_card": {
+    "classes": {
+      "PhotoCardWidget": {
+        "methods": {
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      }
+    }
+  },
+  "gpxflyover.hud.widgets.stats": {
+    "classes": {
+      "StatsWidget": {
+        "methods": {
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      }
+    }
+  },
+  "gpxflyover.hud.widgets.title": {
+    "classes": {
+      "TitleWidget": {
+        "methods": {
+          "draw": "(self, canvas: 'Image.Image', state: 'FrameState') -> 'None'",
+          "prepare": "(self, ctx: 'HudContext') -> 'None'"
+        }
+      }
+    }
+  },
+  "gpxflyover.io.gpx_reader": {
+    "constants": {
+      "SENSOR_ALIASES": "dict"
+    },
+    "functions": {
+      "read_gpx": "(path: 'Path') -> 'RawTrack'"
+    }
+  },
+  "gpxflyover.models": {
+    "classes": {
+      "CameraPose": {
+        "fields": {
+          "fov_deg": "float",
+          "heading_deg": "float",
+          "height_m": "float",
+          "lat": "float",
+          "lon": "float",
+          "pitch_deg": "float",
+          "roll_deg": "float",
+          "shot": "str"
+        },
+        "methods": {
+          "__init__": "(self, lat: 'float', lon: 'float', height_m: 'float', heading_deg: 'float', pitch_deg: 'float', roll_deg: 'float' = 0.0, fov_deg: 'float' = 60.0, shot: 'str' = 'chase') -> None"
+        }
+      },
+      "FrameRenderSpec": {
+        "fields": {
+          "index": "int",
+          "marker_height_m": "float",
+          "marker_lat": "float",
+          "marker_lon": "float",
+          "point_index": "int",
+          "pose": "CameraPose",
+          "utc": "datetime | None",
+          "visible_photos": "list[int]"
+        },
+        "methods": {
+          "__init__": "(self, index: 'int', pose: 'CameraPose', point_index: 'int', marker_lat: 'float', marker_lon: 'float', marker_height_m: 'float', utc: 'datetime | None', visible_photos: 'list[int]' = <factory>) -> None"
+        }
+      },
+      "FrameState": {
+        "fields": {
+          "active_photo": "int | None",
+          "dist_m": "float",
+          "ele_m": "float",
+          "gain_m": "float",
+          "grade_pct": "float",
+          "heading_deg": "float",
+          "index": "int",
+          "lat": "float",
+          "lon": "float",
+          "loss_m": "float",
+          "moving_time_s": "float",
+          "phase": "Phase",
+          "photo_alpha": "float",
+          "point_index": "int",
+          "progress": "float",
+          "sensors": "dict[str, float]",
+          "speed_mps": "float",
+          "track_time_s": "float",
+          "utc": "datetime | None",
+          "video_time_s": "float",
+          "vspeed_m_per_h": "float"
+        },
+        "methods": {
+          "__init__": "(self, index: 'int', video_time_s: 'float', phase: 'Phase', track_time_s: 'float', utc: 'datetime | None', progress: 'float', point_index: 'int', lat: 'float', lon: 'float', ele_m: 'float', dist_m: 'float', speed_mps: 'float', grade_pct: 'float', vspeed_m_per_h: 'float', heading_deg: 'float', gain_m: 'float', loss_m: 'float', moving_time_s: 'float', sensors: 'dict[str, float]' = <factory>, active_photo: 'int | None' = None, photo_alpha: 'float' = 0.0) -> None"
+        }
+      },
+      "Hold": {
+        "fields": {
+          "duration_s": "float",
+          "reason": "str",
+          "track_time_s": "float"
+        },
+        "methods": {
+          "__init__": "(self, track_time_s: 'float', duration_s: 'float', reason: 'str') -> None"
+        }
+      },
+      "Metrics": {
+        "fields": {
+          "dist_m": "np.ndarray",
+          "ele_m": "np.ndarray",
+          "gain_m": "np.ndarray",
+          "grade_pct": "np.ndarray",
+          "heading_deg": "np.ndarray",
+          "loss_m": "np.ndarray",
+          "moving": "np.ndarray",
+          "moving_time_s": "np.ndarray",
+          "speed_mps": "np.ndarray",
+          "summary": "TrackSummary",
+          "vspeed_m_per_h": "np.ndarray"
+        },
+        "methods": {
+          "__init__": "(self, dist_m: 'np.ndarray', speed_mps: 'np.ndarray', ele_m: 'np.ndarray', gain_m: 'np.ndarray', loss_m: 'np.ndarray', grade_pct: 'np.ndarray', vspeed_m_per_h: 'np.ndarray', heading_deg: 'np.ndarray', moving: 'np.ndarray', moving_time_s: 'np.ndarray', summary: 'TrackSummary') -> None"
+        }
+      },
+      "Phase": {
+        "members": {
+          "HOLD": "hold",
+          "MAIN": "main"
+        }
+      },
+      "Photo": {
+        "fields": {
+          "height": "int",
+          "lat": "float | None",
+          "lon": "float | None",
+          "match": "str",
+          "path": "Path",
+          "point_index": "int",
+          "taken_utc": "datetime | None",
+          "track_time_s": "float",
+          "width": "int"
+        },
+        "methods": {
+          "__init__": "(self, path: 'Path', taken_utc: 'datetime | None', lat: 'float | None', lon: 'float | None', track_time_s: 'float', point_index: 'int', match: 'str', width: 'int', height: 'int') -> None"
+        }
+      },
+      "PlaceLabel": {
+        "fields": {
+          "ele_m": "float | None",
+          "kind": "str",
+          "lat": "float",
+          "lon": "float",
+          "name": "str",
+          "priority": "float"
+        },
+        "methods": {
+          "__init__": "(self, name: 'str', kind: 'str', lat: 'float', lon: 'float', ele_m: 'float | None', priority: 'float') -> None"
+        }
+      },
+      "RawPoint": {
+        "fields": {
+          "ele": "float | None",
+          "lat": "float",
+          "lon": "float",
+          "segment": "int",
+          "sensors": "dict[str, float]",
+          "time": "datetime | None"
+        },
+        "methods": {
+          "__init__": "(self, lat: 'float', lon: 'float', ele: 'float | None', time: 'datetime | None', segment: 'int' = 0, sensors: 'dict[str, float]' = <factory>) -> None"
+        }
+      },
+      "RawTrack": {
+        "fields": {
+          "activity_type": "str | None",
+          "creator": "str | None",
+          "name": "str | None",
+          "points": "list[RawPoint]",
+          "source": "Path | None"
+        },
+        "methods": {
+          "__init__": "(self, points: 'list[RawPoint]', name: 'str | None' = None, activity_type: 'str | None' = None, creator: 'str | None' = None, source: 'Path | None' = None) -> None"
+        }
+      },
+      "RenderStats": {
+        "fields": {
+          "index": "int",
+          "iterations": "int",
+          "tiles_loaded": "bool",
+          "wall_ms": "float"
+        },
+        "methods": {
+          "__init__": "(self, index: 'int', wall_ms: 'float', iterations: 'int', tiles_loaded: 'bool') -> None"
+        }
+      },
+      "RigParams": {
+        "fields": {
+          "heading_deg": "float",
+          "pitch_deg": "float",
+          "range_m": "float",
+          "target_h": "float",
+          "target_lat": "float",
+          "target_lon": "float"
+        },
+        "methods": {
+          "__init__": "(self, target_lat: 'float', target_lon: 'float', target_h: 'float', heading_deg: 'float', pitch_deg: 'float', range_m: 'float') -> None"
+        }
+      },
+      "SceneSpec": {
+        "fields": {
+          "colors_rgba": "np.ndarray | None",
+          "height_m": "np.ndarray",
+          "label_heights_m": "np.ndarray | None",
+          "labels": "list[PlaceLabel]",
+          "lat": "np.ndarray",
+          "lon": "np.ndarray",
+          "photo_heights_m": "np.ndarray | None",
+          "photos": "list[Photo]",
+          "segment": "np.ndarray",
+          "start_utc": "datetime | None"
+        },
+        "methods": {
+          "__init__": "(self, lat: 'np.ndarray', lon: 'np.ndarray', height_m: 'np.ndarray', segment: 'np.ndarray', colors_rgba: 'np.ndarray | None' = None, labels: 'list[PlaceLabel]' = <factory>, label_heights_m: 'np.ndarray | None' = None, photos: 'list[Photo]' = <factory>, photo_heights_m: 'np.ndarray | None' = None, start_utc: 'datetime | None' = None) -> None"
+        }
+      },
+      "Shot": {
+        "fields": {
+          "end_frame": "int",
+          "params": "dict[str, float]",
+          "start_frame": "int",
+          "type": "ShotType"
+        },
+        "methods": {
+          "__init__": "(self, type: 'ShotType', start_frame: 'int', end_frame: 'int', params: 'dict[str, float]' = <factory>) -> None"
+        }
+      },
+      "ShotType": {
+        "members": {
+          "CHASE": "chase",
+          "FRONT": "front",
+          "ORBIT": "orbit",
+          "OVERVIEW": "overview",
+          "SIDE": "side"
+        }
+      },
+      "Timeline": {
+        "fields": {
+          "fps": "int",
+          "hold_start_s": "np.ndarray",
+          "holds": "list[Hold]",
+          "n_frames": "int",
+          "phase": "list[Phase]",
+          "track_time_s": "np.ndarray",
+          "video_time_s": "np.ndarray"
+        },
+        "methods": {
+          "__init__": "(self, fps: 'int', n_frames: 'int', video_time_s: 'np.ndarray', track_time_s: 'np.ndarray', phase: 'list[Phase]', holds: 'list[Hold]', hold_start_s: 'np.ndarray') -> None"
+        }
+      },
+      "Track": {
+        "fields": {
+          "activity_type": "str | None",
+          "ele": "np.ndarray",
+          "has_time": "bool",
+          "lat": "np.ndarray",
+          "lon": "np.ndarray",
+          "name": "str | None",
+          "segment": "np.ndarray",
+          "sensors": "dict[str, np.ndarray]",
+          "start_time": "datetime | None",
+          "t": "np.ndarray"
+        },
+        "methods": {
+          "__init__": "(self, t: 'np.ndarray', lat: 'np.ndarray', lon: 'np.ndarray', ele: 'np.ndarray', segment: 'np.ndarray', sensors: 'dict[str, np.ndarray]', start_time: 'datetime | None', has_time: 'bool', name: 'str | None' = None, activity_type: 'str | None' = None) -> None"
+        }
+      },
+      "TrackSummary": {
+        "fields": {
+          "cad_avg": "float | None",
+          "distance_m": "float",
+          "elapsed_s": "float",
+          "ele_max_m": "float",
+          "ele_min_m": "float",
+          "gain_m": "float",
+          "hr_avg": "float | None",
+          "hr_max": "float | None",
+          "loss_m": "float",
+          "moving_s": "float",
+          "speed_avg_mps": "float",
+          "speed_max_mps": "float"
+        },
+        "methods": {
+          "__init__": "(self, distance_m: 'float', elapsed_s: 'float', moving_s: 'float', gain_m: 'float', loss_m: 'float', ele_min_m: 'float', ele_max_m: 'float', speed_avg_mps: 'float', speed_max_mps: 'float', hr_avg: 'float | None' = None, hr_max: 'float | None' = None, cad_avg: 'float | None' = None) -> None"
+        }
+      }
+    },
+    "constants": {
+      "SENSOR_KEYS": "tuple"
+    }
+  },
+  "gpxflyover.pipeline": {
+    "classes": {
+      "PipelineError": {},
+      "Prepared": {
+        "fields": {
+          "frames": "list[FrameState]",
+          "labels": "list[PlaceLabel]",
+          "metrics": "Metrics",
+          "photos": "list[Photo]",
+          "timeline": "Timeline",
+          "track": "Track",
+          "tz": "tzinfo | None"
+        },
+        "methods": {
+          "__init__": "(self, track: 'Track', metrics: 'Metrics', photos: 'list[Photo]', labels: 'list[PlaceLabel]', tz: 'tzinfo | None', timeline: 'Timeline', frames: 'list[FrameState]') -> None"
+        }
+      }
+    },
+    "constants": {
+      "RendererFactory": "_CallableGenericAlias"
+    },
+    "functions": {
+      "build_scene": "(prepared: 'Prepared', renderer: 'Renderer', cfg: 'AppConfig') -> 'SceneSpec'",
+      "lighting_utc": "(state: 'FrameState', cfg: 'LightingConfig', tz: 'tzinfo | None', start_utc: 'datetime | None') -> 'datetime | None'",
+      "make_renderer": "(cfg: 'AppConfig', width: 'int', height: 'int', cache_dir: 'Path') -> 'Renderer'",
+      "prepare": "(gpx_path: 'Path', cfg: 'AppConfig', *, fetch_labels: 'bool' = True) -> 'Prepared'",
+      "recompose": "(run_dir: 'Path', out_path: 'Path', cfg: 'AppConfig | None' = None, *, on_progress: 'Callable[[str, int, int], None] | None' = None) -> 'Path'",
+      "render": "(gpx_path: 'Path', out_path: 'Path', cfg: 'AppConfig', *, renderer_factory: 'RendererFactory | None' = None, resume: 'bool' = True, clean_frames: 'bool' = False, on_progress: 'Callable[[str, int, int], None] | None' = None) -> 'Path'",
+      "render_still": "(gpx_path: 'Path', out_png: 'Path', cfg: 'AppConfig', at: 'float', *, renderer_factory: 'RendererFactory | None' = None) -> 'Path'"
+    }
+  },
+  "gpxflyover.processing.clean": {
+    "constants": {
+      "ASSUMED_SPEED_MPS": "dict",
+      "MAX_SPEED_MPS": "dict"
+    },
+    "functions": {
+      "activity_key": "(activity_type: 'str | None') -> 'str'",
+      "clean_track": "(raw: 'RawTrack', max_points: 'int' = 20000) -> 'Track'"
+    }
+  },
+  "gpxflyover.processing.metrics": {
+    "functions": {
+      "compute_metrics": "(track: 'Track', cfg: 'MetricsConfig') -> 'Metrics'",
+      "detect_moving": "(t: 'np.ndarray', speed_mps: 'np.ndarray', moving_speed_kmh: 'float', min_pause_s: 'float') -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.render.base": {
+    "classes": {
+      "HeightSampler": {
+        "methods": {
+          "__init__": "(self, *args, **kwargs)"
+        }
+      },
+      "Renderer": {
+        "methods": {
+          "attribution": "(self) -> 'list[str]'",
+          "close": "(self) -> 'None'",
+          "load_scene": "(self, scene: 'SceneSpec') -> 'None'",
+          "open": "(self) -> 'None'",
+          "render_frame": "(self, spec: 'FrameRenderSpec', out_path: 'Path') -> 'RenderStats'",
+          "sample_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'"
+        }
+      }
+    }
+  },
+  "gpxflyover.render.cesium.providers": {
+    "classes": {
+      "ProviderError": {}
+    },
+    "constants": {
+      "QUALITY": "dict",
+      "SWISS_BBOX": "tuple"
+    },
+    "functions": {
+      "build_init_config": "(renderer: 'RendererConfig', lighting: 'LightingConfig', track_style: 'TrackStyleConfig', width: 'int', height: 'int', env: 'Mapping[str, str] | None' = None) -> 'dict[str, Any]'",
+      "check_coverage": "(provider: 'str', bbox: 'tuple[float, float, float, float]') -> 'None'"
+    }
+  },
+  "gpxflyover.render.cesium.renderer": {
+    "classes": {
+      "CesiumRenderer": {
+        "methods": {
+          "__init__": "(self, renderer: 'RendererConfig', lighting: 'LightingConfig', track_style: 'TrackStyleConfig', width: 'int', height: 'int', cache_dir: 'Path', jpeg_quality: 'int' = 92) -> 'None'",
+          "attribution": "(self) -> 'list[str]'",
+          "close": "(self) -> 'None'",
+          "load_scene": "(self, scene: 'SceneSpec') -> 'None'",
+          "open": "(self) -> 'None'",
+          "render_frame": "(self, spec: 'FrameRenderSpec', out_path: 'Path') -> 'RenderStats'",
+          "sample_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'",
+          "webgl_info": "(self) -> 'dict[str, str]'"
+        }
+      }
+    }
+  },
+  "gpxflyover.render.cesium.server": {
+    "classes": {
+      "StaticServer": {
+        "methods": {
+          "__init__": "(self, root: 'Path', host: 'str' = '127.0.0.1', port: 'int' = 0) -> 'None'",
+          "start": "(self) -> 'str'",
+          "stop": "(self) -> 'None'",
+          "url": "property"
+        }
+      }
+    }
+  },
+  "gpxflyover.render.fake": {
+    "classes": {
+      "FakeRenderer": {
+        "methods": {
+          "__init__": "(self, width: 'int', height: 'int', height_fn: 'Callable[[np.ndarray, np.ndarray], np.ndarray] | None' = None) -> 'None'",
+          "attribution": "(self) -> 'list[str]'",
+          "close": "(self) -> 'None'",
+          "load_scene": "(self, scene: 'SceneSpec') -> 'None'",
+          "open": "(self) -> 'None'",
+          "render_frame": "(self, spec: 'FrameRenderSpec', out_path: 'Path') -> 'RenderStats'",
+          "sample_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'"
+        }
+      }
+    },
+    "functions": {
+      "default_height_fn": "(lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.smoothing": {
+    "functions": {
+      "fill_nan_linear": "(x: 'np.ndarray') -> 'np.ndarray'",
+      "gaussian_smooth": "(x: 'np.ndarray', sigma: 'float') -> 'np.ndarray'",
+      "gaussian_smooth_angles_deg": "(angles: 'np.ndarray', sigma: 'float') -> 'np.ndarray'",
+      "hysteresis_gain_loss": "(ele: 'np.ndarray', threshold_m: 'float') -> 'tuple[np.ndarray, np.ndarray]'",
+      "resample_uniform": "(t: 'np.ndarray', values: 'np.ndarray', step: 'float') -> 'tuple[np.ndarray, np.ndarray]'",
+      "rolling_max": "(x: 'np.ndarray', window: 'int') -> 'np.ndarray'",
+      "savgol": "(x: 'np.ndarray', window: 'int', polyorder: 'int' = 2, deriv: 'int' = 0, delta: 'float' = 1.0) -> 'np.ndarray'",
+      "smoothstep": "(x: 'ArrayLike') -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.timeline": {
+    "functions": {
+      "build_timeline": "(track: 'Track', metrics: 'Metrics', video: 'VideoConfig', cfg: 'TimelineConfig', holds: 'list[Hold] | None' = None) -> 'Timeline'",
+      "effective_axis": "(track: 'Track', metrics: 'Metrics', cfg: 'TimelineConfig') -> 'np.ndarray'"
+    }
+  },
+  "gpxflyover.video.encoder": {
+    "classes": {
+      "EncoderError": {},
+      "FfmpegWriter": {
+        "methods": {
+          "__init__": "(self, out_path: 'Path', width: 'int', height: 'int', fps: 'int', codec: 'str' = 'libx264', crf: 'int' = 18, preset: 'str' = 'slow', log_path: 'Path | None' = None) -> 'None'",
+          "close": "(self) -> 'None'",
+          "frames_written": "property",
+          "write": "(self, frame: 'np.ndarray | Image.Image') -> 'None'"
+        }
+      }
+    },
+    "functions": {
+      "build_ffmpeg_cmd": "(out_path: 'Path', width: 'int', height: 'int', fps: 'int', codec: 'str' = 'libx264', crf: 'int' = 18, preset: 'str' = 'slow') -> 'list[str]'",
+      "ffmpeg_exe": "() -> 'str'",
+      "probe_video": "(path: 'Path') -> 'dict[str, float]'"
+    }
+  },
+  "gpxflyover.workdir": {
+    "classes": {
+      "RunPaths": {
+        "fields": {
+          "camera_path": "Path",
+          "frames_dir": "Path",
+          "log_path": "Path",
+          "manifest_path": "Path",
+          "root": "Path"
+        },
+        "methods": {
+          "__init__": "(self, root: 'Path', frames_dir: 'Path', manifest_path: 'Path', camera_path: 'Path', log_path: 'Path') -> None"
+        }
+      }
+    },
+    "constants": {
+      "RENDERER_IGNORED": "tuple",
+      "SCENE_SECTIONS": "tuple",
+      "VIDEO_IGNORED": "tuple"
+    },
+    "functions": {
+      "frame_path": "(paths: 'RunPaths', index: 'int', ext: 'str' = 'jpg') -> 'Path'",
+      "missing_frames": "(paths: 'RunPaths', n_frames: 'int', ext: 'str' = 'jpg') -> 'list[int]'",
+      "paths_for_root": "(root: 'Path') -> 'RunPaths'",
+      "read_manifest": "(paths: 'RunPaths') -> 'dict[str, Any]'",
+      "run_paths": "(work_dir: 'Path', gpx_path: 'Path', scene_hash_value: 'str') -> 'RunPaths'",
+      "scene_config": "(cfg: 'AppConfig') -> 'dict[str, Any]'",
+      "scene_hash": "(gpx_path: 'Path', cfg: 'AppConfig', photo_paths: 'Sequence[Path]' = ()) -> 'str'",
+      "write_manifest": "(paths: 'RunPaths', data: 'dict[str, Any]') -> 'None'"
+    }
+  }
+}

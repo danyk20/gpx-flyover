@@ -1,0 +1,32 @@
+# Python and tooling
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.coverage
+.coverage.*
+htmlcov/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets (keep the template)
+.env
+.env.*
+!.env.example
+
+# Personal data: GPX tracks at the repository root, sample tracks and photos
+/*.gpx
+samples/
+
+# Render outputs, run directories and review images
+.gpxflyover/
+*.mp4
+out/
+spikes/out/
+tests/output/

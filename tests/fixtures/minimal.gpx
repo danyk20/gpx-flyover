@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="fixtures" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+<trk><name>Minimal</name>
+<trkseg>
+<trkpt lat="46.0000000" lon="7.0000000"><ele>1000.00</ele><time>2026-06-01T08:00:00Z</time></trkpt>
+<trkpt lat="46.0000899" lon="7.0000000"><ele>1000.00</ele><time>2026-06-01T08:00:05Z</time></trkpt>
+</trkseg>
+</trk>
+</gpx>

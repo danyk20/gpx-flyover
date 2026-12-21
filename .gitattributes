@@ -1,0 +1,16 @@
+# Normalise line endings to LF in the repository
+* text=auto eol=lf
+
+*.py    text diff=python
+*.md    text diff=markdown
+*.gpx   text
+
+*.jpg   binary
+*.jpeg  binary
+*.png   binary
+*.heic  binary
+*.mp4   binary
+
+# Generated files: collapsed in diffs on GitHub
+uv.lock                         linguist-generated=true
+tests/contract_snapshot.json    linguist-generated=true

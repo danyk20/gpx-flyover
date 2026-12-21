@@ -1,0 +1,72 @@
+[project]
+name = "gpxflyover"
+version = "0.1.0"
+description = "Turn a GPX track into a cinematic 3D flyover video with real terrain, an auto-director camera and live activity data."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Daniel Košč" }]
+keywords = ["gpx", "3d", "flyover", "cesium", "terrain", "video", "running", "cycling", "hiking"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+requires-python = ">=3.12"
+dependencies = [
+    "gpxpy>=1.6.2",
+    "imageio-ffmpeg>=0.8.2",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+    "pillow-heif>=1.9.0",
+    "playwright>=1.66.1",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.5",
+    "rich>=15.0.0",
+    "scipy>=1.18.1",
+    "timezonefinder>=9.2.0",
+    "typer>=0.29.5",
+]
+
+[project.scripts]
+gpxflyover = "gpxflyover.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not network and not cesium and not slow'"
+markers = [
+    "network: needs internet",
+    "cesium: needs a browser, internet and CESIUM_ION_TOKEN",
+    "slow: > 10 s",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["spikes", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Frozen contract: Phase/ShotType are declared as str+Enum verbatim from docs/plan/01-contracts.md
+"src/gpxflyover/models.py" = ["UP042"]

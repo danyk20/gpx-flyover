@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="fixtures" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+<trk><name>No time</name>
+<trkseg>
+<trkpt lat="46.0000000" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0000270" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0000540" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0000809" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0001079" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0001349" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0001619" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0001889" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0002158" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0002428" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0002698" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0002968" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0003238" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0003507" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0003777" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0004047" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0004317" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0004587" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0004856" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0005126" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0005396" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0005666" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0005936" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0006205" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0006475" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0006745" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0007015" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0007285" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0007554" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0007824" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0008094" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0008364" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0008633" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0008903" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0009173" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0009443" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0009713" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0009982" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0010252" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0010522" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0010792" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0011062" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0011331" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0011601" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0011871" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0012141" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0012411" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0012680" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0012950" lon="7.0000000"><ele>1000.00</ele></trkpt>
+<trkpt lat="46.0013220" lon="7.0000000"><ele>1000.00</ele></trkpt>
+</trkseg>
+</trk>
+</gpx>
