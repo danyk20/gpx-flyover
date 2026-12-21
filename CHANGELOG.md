@@ -9,6 +9,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Track cleaning (duplicates, spikes, overspeed, decimation) and metrics: distance, speed, grade, heading, gain and
+  loss with hysteresis, moving time and sensor summaries (WP-07).
+- Video timeline with pause compression and photo holds, and per-frame states (WP-08).
+- Camera rig, chase/side/front/orbit/overview shots and a planner with smoothing and terrain clearance (WP-09).
+- HUD widgets: stat tiles with heart-rate zones, title and photo card (WP-10); elevation profile and mini-map
+  (WP-11).
+- Peak and place labels from OpenStreetMap (Overpass) with an on-disk cache, retries and the operating system's
+  certificate store (WP-12).
+- Geotagged photos: EXIF time and GPS, time zone lookup, matching to the track and video holds (WP-13).
+- Fake renderer for fast offline tests and previews (WP-14).
 - Implementation plan: `PLAN.md` and `docs/plan/` (agent protocol, frozen contracts, module API, Python ↔ CesiumJS
   contract, 21 work-package specifications, status tracker).
 - Project scaffold managed with uv: package `gpxflyover`, contracts, stubs for every module, synthetic GPX fixtures,

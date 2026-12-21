@@ -11,14 +11,14 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | WP-04 | HUD foundation | 1 | done | 52 tests; panel covers its shadow (see G1 decisions) |
 | WP-05 | Video encoder | 1 | done | 19 tests + videotoolbox round trip; 1080p encode checked with ffprobe |
 | WP-06 | Cesium renderer core | 1 | done | 30 offline + 4 browser tests; credits visible for all providers; 3 google3d ion sessions used |
-| WP-07 | Track cleaning and metrics | 2 | todo | |
-| WP-08 | Timeline and frame states | 2 | todo | |
-| WP-09 | Camera rig, shots, planner | 2 | todo | |
-| WP-10 | HUD widgets A (stats, title, photo card) | 2 | todo | |
-| WP-11 | HUD widgets B (elevation profile, mini-map) | 2 | todo | |
-| WP-12 | OSM labels | 2 | todo | |
-| WP-13 | Photos and timezone | 2 | todo | |
-| WP-14 | Fake renderer | 2 | todo | |
+| WP-07 | Track cleaning and metrics | 2 | done | 32 tests; demo 11.68 km, +337/−323 m, 3,657 s moving |
+| WP-08 | Timeline and frame states | 2 | done | 21 tests |
+| WP-09 | Camera rig, shots, planner | 2 | done | 39 tests; demo plan on swisstopo: no NaN, ≥ 310 m clearance |
+| WP-10 | HUD widgets A (stats, title, photo card) | 2 | done | 21 tests; snapshot reviewed |
+| WP-11 | HUD widgets B (elevation profile, mini-map) | 2 | done | 12 tests; axis labels outlined after G2 review |
+| WP-12 | OSM labels | 2 | done | 39 tests incl. live Overpass; OS trust store and retries added at G2 |
+| WP-13 | Photos and timezone | 2 | done | 24 tests; nearest point within the time-chosen pass (G2) |
+| WP-14 | Fake renderer | 2 | done | 11 tests; deterministic frames |
 | WP-15 | Auto-director and occlusion | 3 | todo | |
 | WP-16 | HUD layouts and compositor | 3 | todo | |
 | WP-17 | Cesium scene features | 3 | todo | G0: `terrain_shading`, brightness check |
@@ -32,6 +32,7 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 |---|---|---|---|
 | G0 | 2026-12-21 | pass | 89 tests, ruff and contract snapshot green; renderer defaults from the spike written to `config.py`, `01`, `03`, WP-06 and WP-17 (see G0 decisions) |
 | G1 | 2026-12-21 | pass | 248 tests, ruff, contract snapshot green; browser tests for swisstopo, cesium (and google3d via ion by WP-06); demo heights equal the G0 spike to 0.1 m; 1080p H.264 encode verified (see G1 decisions) |
+| G2 | 2026-12-21 | pass | 446 tests, ruff, contract snapshot green; demo metrics in range; camera plan on swisstopo heights: 1,800 poses, no NaN, min clearance 310 m; widget PNGs reviewed; live Overpass test passed (see G2 decisions) |
 
 ## Decisions carried into later prompts
 
@@ -106,3 +107,42 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   `3dtiles/root.json`, which points to the Map Tiles API not being enabled (or billing not linked) in the key's
   project. `google_tiles_via="ion"` stays the default; WP-06 used 3 google3d ion sessions.
 * Heights: swisstopo samples of the demo track equal the G0 spike to 0.1 m (549.6, 488.1, 555.2, 641.0 m).
+
+### Gate G2 decisions (carry into Wave 3+ prompts)
+
+* Demo values (GPX elevation, default `MetricsConfig`): 1,198 points, nothing dropped; distance 11,679 m; gain 337 m,
+  loss 323 m; elapsed = moving = 3,657 s (no pauses); HR avg 171.7, max 191; cadence avg 77.5; speed avg 3.19,
+  max 4.60 m/s; GPX elevation 436.9–625.0 m.
+* WP-07: an elevation step faster than 10 m/s blanks both endpoints, which are then re-filled linearly. Decimation keeps
+  endpoints. `clean_track` logs one INFO summary of dropped points per reason.
+* WP-08: `interpolate_at` gives NaN when the nearest valid sample is more than `max_gap_s` away or the query lies in a
+  bracketed gap longer than `max_gap_s`. `pause_factor` applies to each paused interval. `Timeline.holds` are clipped,
+  sorted copies. A hold reason `photo:<i>` opens photo card `i`; a non-integer index raises `ValueError`.
+* WP-09: the planner calls `camera.occlusion.avoid_occlusion` with the per-frame rig targets and catches
+  `NotImplementedError` (WP-15 implements it). `enforce_clearance` samples every `max(1, fps // 6)` frames and can
+  undershoot a sharp summit by about 1 m (stride 1 is exact). `path_heading` accepts an optional `moving` mask; WP-15
+  should pass it. `blend_rig` returns the end rigs exactly at w = 0 and 1. On the demo with swisstopo heights: 1,800
+  poses in 0.9 s, no NaN, clearance 310–379 m (median), all `chase` and pitch −35° until WP-15's director exists. The
+  athlete sits at the frame centre; WP-15 may aim slightly ahead so more of the path shows.
+* WP-10: stat values share one baseline 21 px above the tile bottom (room for the HR zone bar). Without `hr_max` the
+  zones use max(190, observed max). An unknown stats key raises `ValueError`. Photos are never upscaled; a photo that
+  fails to load leaves a `None` slot so `active_photo` indices still match `HudContext.photos`.
+* WP-11: widgets composite into their box with `alpha_composite`, draw lines 2× supersampled, and draw the elevation axis
+  labels last with a 2 px outline in the panel colour. The elevation widget disables itself with < 2 finite elevations;
+  the mini-map draws at most about 3,000 vertices.
+* WP-12: Python's default TLS fails on this Mac (python.org build without CA certificates), so HTTPS uses the OS trust
+  store via the new dependency `truststore`; use the same approach for any future Python HTTP call. Overpass gets a POST
+  with User-Agent `gpxflyover/<version>`; 429/502/503/504 and timeouts are retried after 5 s and 15 s (Retry-After up
+  to 60 s), then it continues without labels. Overpass was down for a while on 2026-12-21; the live test passed later
+  (51 s). Tests never query Overpass around the demo GPX.
+* WP-13: GPS matching picks the pass whose time is closest to the photo time, then the nearest point within that pass.
+  `make_holds` numbers photos by their position in the list passed in, so the pipeline must pass the same thinned list
+  to `HudContext.photos`. `timezone_for` falls back to UTC on lookup errors.
+* WP-14: the fake renderer is deterministic, raises `RuntimeError` before `open()`/`load_scene()`, ignores `utc` and
+  credits "Synthetic terrain (fake renderer)".
+* Housekeeping: two Chromium processes left over from Wave 1 test runs (their Python parents were gone) and a hung agent
+  shell were stopped. WP-19 should make sure an interrupted render closes the browser.
+* Google key (2026-12-21, after the user enabled the Map Tiles API): 2D roadmap and satellite tiles load with the key,
+  but Photorealistic 3D Tiles `root.json` still answers 404 "Requested entity was not found". Google's EEA rule (projects
+  created after 8 July 2025 with an EEA billing address) blocks satellite and 3D tiles with 403, so it does not explain
+  this; the cause is open. `google_tiles_via="ion"` stays the default.
