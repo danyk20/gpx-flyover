@@ -286,3 +286,15 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   −55…−45°), so `camera.pitch_deg` only acts with `mode: chase`; `range_m` acts in every mode. Later: centre the
   director's ranges on `pitch_deg`. With `labels.max_labels` 20 a mountain route gets only peaks (peak priority is
   3 + elevation in km); the `water` kind also picks up springs and fountains. Later: a per-kind quota.
+
+### After v1
+
+* google3d coarse tiles (fix `fcbce1a`): the full-quality demo render had 8 frames (1363–1370) with a flat olive surface
+  over the ground, the track drawn as hidden and no labels. The camera sat inside the bounding box of a depth-10
+  Google tile (geometric error 8218 m, distance 0) whose four children were all out of view; with REPLACE refinement
+  CesiumJS then draws the parent, and its coarse mesh lies above the real surface. Ruled out: tile failures, memory
+  (memory-adjusted SSE stayed 16, about 1.45 GB), pending requests; the frames reproduced in a fresh session.
+  `installCoarseParentFilter` wraps `Cesium3DTilesetBaseTraversal.selectTiles` and drops such tiles from the google3d
+  selection (`docs/plan/03-cesium-js-api.md` §9, 12). The camera controller's collision detection is off: it lifted a
+  first frame's camera 152 m while tiles loaded; `cameraMoved` frames now go to the repair pass. Full re-render
+  (one session, 5 min 45 s): only frames 1363–1370 changed, by 11–27 grey levels; the others stayed within 0.3.
