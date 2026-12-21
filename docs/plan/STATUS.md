@@ -6,11 +6,11 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 |---|---|---|---|---|
 | WP-00 | uv scaffold, contracts, stubs, fixtures | 0 | done | 89 tests green, ruff clean; orchestrator added `DebugWidget.prepare/draw` stubs + snapshot |
 | WP-01 | Cesium headless rendering spike | 0 | done | `spikes/REPORT.md`; all providers measured; google3d works via ion, the direct Google key gets HTTP 403 |
-| WP-02 | GPX reader | 1 | todo | |
-| WP-03 | Geodesy and smoothing utilities | 1 | todo | |
-| WP-04 | HUD foundation | 1 | todo | |
-| WP-05 | Video encoder | 1 | todo | |
-| WP-06 | Cesium renderer core | 1 | todo | uses G0 decisions below (credits, heap guard, redaction) |
+| WP-02 | GPX reader | 1 | done | 12 tests; demo parses (1,198 points, hr + cad, running) |
+| WP-03 | Geodesy and smoothing utilities | 1 | done | 46 tests; savgol small-input fix (see G1 decisions) |
+| WP-04 | HUD foundation | 1 | done | 52 tests; panel covers its shadow (see G1 decisions) |
+| WP-05 | Video encoder | 1 | done | 19 tests + videotoolbox round trip; 1080p encode checked with ffprobe |
+| WP-06 | Cesium renderer core | 1 | done | 30 offline + 4 browser tests; credits visible for all providers; 3 google3d ion sessions used |
 | WP-07 | Track cleaning and metrics | 2 | todo | |
 | WP-08 | Timeline and frame states | 2 | todo | |
 | WP-09 | Camera rig, shots, planner | 2 | todo | |
@@ -31,6 +31,7 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 | Gate | Date | Result | Decisions carried forward |
 |---|---|---|---|
 | G0 | 2026-12-21 | pass | 89 tests, ruff and contract snapshot green; renderer defaults from the spike written to `config.py`, `01`, `03`, WP-06 and WP-17 (see G0 decisions) |
+| G1 | 2026-12-21 | pass | 248 tests, ruff, contract snapshot green; browser tests for swisstopo, cesium (and google3d via ion by WP-06); demo heights equal the G0 spike to 0.1 m; 1080p H.264 encode verified (see G1 decisions) |
 
 ## Decisions carried into later prompts
 
@@ -80,3 +81,28 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 * Contract changes at G0 (snapshot regenerated): `RendererConfig.browser_channel` default `"chromium"`,
   `browser_args` default from `_default_browser_args()`, new `RendererConfig.google_tiles_via`, new
   `LightingConfig.terrain_shading`; `workdir.RENDERER_IGNORED` gains `"google_tiles_via"`.
+
+### Gate G1 decisions (carry into Wave 2+ prompts)
+
+* Contract snapshot: module-level loggers (`logger = logging.getLogger(__name__)`) are ignored by
+  `scripts/snapshot_contracts.py`. New public constants in `render/cesium/providers.py` and `renderer.py` were
+  accepted and documented in 02-module-api.md. Any other new public name still needs the orchestrator.
+* WP-02: a route-only file gets `name=None` (route names are not read); every `<trkseg>` advances the segment id,
+  including empty ones; non-finite sensor values are dropped.
+* WP-03: `savgol` falls back to copy / `np.gradient` when no odd window ≥ polyorder + 2 fits (the spec's
+  `len < polyorder + 2` test was not enough). `local_xy_m` is spherical: about 0.3 % shorter than ENU east-west at
+  47° N (fine for maps and planning; use ENU when metres must be exact). All geo/smoothing functions return ndarrays.
+* WP-04: `rounded_panel` draws the panel over its shadow (the shadow shows only around the edges). NaN formats:
+  grade/vspeed/power `"--"`, duration `"--:--"`. Unknown units, colour maps or `color_by` raise `ValueError`.
+  Edges are not anti-aliased; look at them in the G3 HUD previews.
+* WP-05: `FfmpegWriter.write` rejects frames whose size or dtype does not match. `h264_videotoolbox` is available on
+  this Mac.
+* WP-06: data credits are mirrored from Cesium's `.cesium-credit-lightbox ul` into `#dataCredits` above the logo row,
+  as the union of all lines seen on the page (Cesium briefly lists none after big camera moves). For the `cesium`
+  provider that block is about 5–6 lines (Microsoft, Maxar, Airbus, Mapbox, a long terrain line), about 100 px tall
+  at 1080p and wrapping at the frame width: WP-16 must size `attribution_zone` for it. A page recycle relaunches
+  Chromium when the persistent profile is used. Google tileset failures now raise a readable message.
+* Google key (user's second key, 2026-12-21): Google answers HTTP 404 "Requested entity was not found" for
+  `3dtiles/root.json`, which points to the Map Tiles API not being enabled (or billing not linked) in the key's
+  project. `google_tiles_via="ion"` stays the default; WP-06 used 3 google3d ion sessions.
+* Heights: swisstopo samples of the demo track equal the G0 spike to 0.1 m (549.6, 488.1, 555.2, 641.0 m).
