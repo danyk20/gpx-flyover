@@ -38,6 +38,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   Hardergrat above Lake Brienz, walking times modelled), and measured render times.
 - Implementation plan: `PLAN.md` and `docs/plan/` (agent protocol, frozen contracts, module API, Python ↔ CesiumJS
   contract, 21 work-package specifications, status tracker).
+- Video codecs HEVC (H.265), VP9 and AV1 next to H.264 (`video.codec`), and `.mov`, `.mkv` and `.webm` output; the
+  file suffix picks the container, and a combination it cannot hold is rejected before rendering starts.
+- Hardware encoding: `video.encoder: auto` (the default) encodes H.264 and HEVC with VideoToolbox on a Mac when a
+  test encode works, and with the software encoder otherwise or when the hardware encoder fails during an encode;
+  `hardware` and `software` force one. `doctor` lists the encoders of each codec.
+- `video.bitrate_mbps` sets an average bitrate; `video.vt_quality` sets VideoToolbox's constant quality.
+- The render summary, `compose` and the run manifest name the encoder used.
+
 - Project scaffold managed with uv: package `gpxflyover`, contracts, stubs for every module, synthetic GPX fixtures,
   shared test helpers and a contract-snapshot test (WP-00).
 - CesiumJS headless rendering spike and its report (WP-01).
@@ -56,6 +64,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Repository setup: MIT licence, README, contributing guide, security policy, EditorConfig, Git attributes,
   pre-commit hooks, GitHub Actions CI, Dependabot and a pull-request template.
 
+### Changed
+
+- Default encoding: H.264 on VideoToolbox when it works, at a constant quality tuned with VMAF to a mean of 96 on a
+  1080p Google 3D flyover, with a keyframe every 5 s (VideoToolbox's default of one every 12 frames cost about a
+  sixth of the file). A 60 s 1080p Google 3D flyover went from 329 MB (libx264 at CRF 18) to 85 MB, or 72 MB as
+  HEVC, and a swisstopo flyover from 157 MB to 43 MB. Re-encoding one with `compose` takes 22 s instead of 91 s.
+- `video.codec` names a codec: `h264`, `hevc`, `vp9` or `av1`. `video.crf` is unset by default, which means each
+  encoder's tuned value. Old configs and run directories still load: the old defaults (`libx264` at CRF 18) become
+  the new defaults, so `compose` re-encodes an older run on the hardware encoder; `libx264` at another CRF stays a
+  software encode at that CRF, and `h264_videotoolbox` stays a hardware encode.
 ### Fixed
 
 - Place labels are stored with each run (`labels.json`). A resumed render reuses them without asking Overpass, so
@@ -73,6 +91,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   With the camera inside the bounding box of a coarse Google tile whose children were all out of view, CesiumJS
   drew that coarse tile, and its low-detail mesh lay above the real surface. The renderer now leaves such tiles out
   of each frame; the detailed tiles that cover the ground are drawn as before.
+- Colours: frames were converted to YUV with the BT.601 matrix and left untagged, while players decode HD video as
+  BT.709, so saturated colours (the track's colour ramp, the HUD's heart-rate zones) were shown up to 24 levels off.
+  Videos are now converted with BT.709 and tagged so.
 - The camera stays where the camera plan puts it. CesiumJS's collision detection moved it (by 152 m in one
   `google3d` frame) when a coarse tile that was still loading reported a surface above it. A frame whose camera
   moved anyway is now rendered again in the repair pass.

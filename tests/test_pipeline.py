@@ -38,7 +38,7 @@ from gpxflyover.pipeline import (
 )
 from gpxflyover.render.fake import FakeRenderer, default_height_fn
 from gpxflyover.timeline import build_timeline
-from gpxflyover.video.encoder import probe_video
+from gpxflyover.video.encoder import EncoderError, VideoEncoder, probe_video
 from gpxflyover.workdir import frame_path, read_manifest, run_paths, scene_hash, write_manifest
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "climb_loop.gpx"
@@ -775,3 +775,83 @@ def test_prepare_logs_nothing_when_all_photos_fit(
         prepared = _prepare_with_matched_photos(tmp_path, monkeypatch, [0.2, 0.3, 0.8], duration_s=600.0)
     assert len(prepared.photos) == 3
     assert not [r for r in caplog.records if "photos skipped" in r.getMessage()]
+
+
+# ---------------------------------------------------------------- encoding
+def test_output_type_that_cannot_hold_the_codec_fails_before_rendering(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)  # h264, which WebM cannot hold
+    renderer = CountingRenderer(640, 360)
+    with pytest.raises(PipelineError, match="webm"):
+        render(FIXTURE, tmp_path / "flyover.webm", cfg, renderer_factory=_factory(renderer))
+    assert renderer.rendered == []
+    assert not cfg.work_dir.exists() or not any(cfg.work_dir.iterdir())
+
+
+def test_manifest_records_the_encoder(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.video.encoder = "software"
+    cfg.video.crf = 30
+    out = tmp_path / "flyover.mp4"
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    assert read_manifest(paths)["encoder"] == "libx264 (software, CRF 30)"
+    vp9 = tmp_path / "flyover.webm"
+    cfg.video.codec = "vp9"
+    recompose(paths.root, vp9, cfg)
+    assert probe_video(vp9)["n_frames"] == read_manifest(paths)["n_frames"]
+    assert read_manifest(paths)["encoder"] == "libvpx-vp9 (software, CRF 30)"
+
+
+def _failing_hardware_writer(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """FfmpegWriter whose hardware encodes fail after the first frame; returns the encoder names it was given."""
+    used: list[str] = []
+    real = pipeline_mod.FfmpegWriter
+
+    class Writer(real):  # type: ignore[misc, valid-type]
+        def __init__(self, out_path, width, height, fps, encoder=None, log_path=None) -> None:  # type: ignore[no-untyped-def]
+            used.append(encoder.name if encoder else "default")
+            self._fail = bool(encoder and encoder.hardware)
+            super().__init__(out_path, width, height, fps, encoder, log_path)
+
+        def write(self, frame) -> None:  # type: ignore[no-untyped-def]
+            if self._fail and self.frames_written:
+                raise EncoderError("VideoToolbox session lost")
+            super().write(frame)
+
+    monkeypatch.setattr(pipeline_mod, "FfmpegWriter", Writer)
+    hardware = VideoEncoder("h264", "h264_videotoolbox", True, quality=60)
+    monkeypatch.setattr(pipeline_mod, "select_encoder", _select_with_hardware(hardware))
+    return used
+
+
+def _select_with_hardware(hardware: VideoEncoder):  # type: ignore[no-untyped-def]
+    from gpxflyover.video.encoder import select_encoder as real_select
+
+    def select(codec="h264", encoder="auto", **kwargs):  # type: ignore[no-untyped-def]
+        if encoder != "software":
+            return hardware
+        return real_select(codec, "software", **kwargs)
+
+    return select
+
+
+def test_auto_encoder_falls_back_to_software_when_hardware_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    used = _failing_hardware_writer(monkeypatch)
+    cfg = _cfg(tmp_path)
+    out = tmp_path / "flyover.mp4"
+    render(FIXTURE, out, cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    assert used == ["h264_videotoolbox", "libx264"]
+    assert probe_video(out)["n_frames"] > 0
+    paths = run_paths(cfg.work_dir, FIXTURE, scene_hash(FIXTURE, cfg))
+    assert read_manifest(paths)["encoder"].startswith("libx264 (software")
+
+
+def test_forced_hardware_encoder_does_not_fall_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    used = _failing_hardware_writer(monkeypatch)
+    cfg = _cfg(tmp_path, video={"encoder": "hardware"})
+    with pytest.raises(EncoderError, match="session lost"):
+        render(FIXTURE, tmp_path / "flyover.mp4", cfg, renderer_factory=_factory(CountingRenderer(640, 360)))
+    assert used == ["h264_videotoolbox"]
+    assert not (tmp_path / "flyover.mp4").exists()

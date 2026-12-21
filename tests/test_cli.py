@@ -373,6 +373,24 @@ def test_compose_no_hud_and_set_merge_into_manifest_config(compose_fake: _Record
     assert compose_fake.calls[-1]["args"][1] == Path("b.mp4")
 
 
+def test_compose_reports_the_encoder_and_takes_codec_settings(
+    compose_fake: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    manifest = {
+        "config": _manifest_config(),
+        "gpx_path": str(CLIMB),
+        "encoder": "hevc_videotoolbox (hardware, quality 55)",
+    }
+    monkeypatch.setattr(workdir, "read_manifest", lambda paths: manifest)
+    result = runner.invoke(
+        cli.app, ["compose", str(tmp_path / "run"), "--set", "video.codec=hevc", "--set", "video.bitrate_mbps=6"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "with hevc_videotoolbox (hardware, quality 55)" in " ".join(result.output.split())
+    cfg = compose_fake.calls[-1]["args"][2]
+    assert (cfg.video.codec, cfg.video.bitrate_mbps) == ("hevc", 6.0)
+
+
 def test_compose_not_a_run_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(workdir, "paths_for_root", lambda root: Path(root))
     monkeypatch.setattr(workdir, "read_manifest", lambda paths: {})
@@ -580,3 +598,27 @@ def test_verbose_keeps_playwright_error_unchanged(monkeypatch: pytest.MonkeyPatc
     assert result.exit_code != 0
     assert isinstance(result.exception, PipelineError)
     assert str(result.exception) == _PLAYWRIGHT_LAUNCH_ERROR
+
+
+def test_doctor_lists_every_codec(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gpxflyover.video import encoder as encoder_mod
+
+    monkeypatch.setattr(encoder_mod, "available_encoders", lambda exe=None: frozenset({"libx264", "libvpx-vp9"}))
+    monkeypatch.setattr(
+        encoder_mod,
+        "hardware_encoder",
+        lambda codec, *, vt_quality=None, exe=None: (
+            encoder_mod.VideoEncoder("h264", "h264_videotoolbox", True, quality=60) if codec == "h264" else None
+        ),
+    )
+    checks = {check.name: check for check in cli._check_ffmpeg()}
+    assert checks["ffmpeg codec h264"].status == "ok"
+    assert "h264_videotoolbox (hardware, preferred)" in checks["ffmpeg codec h264"].detail
+    assert "libx264 (software)" in checks["ffmpeg codec h264"].detail
+    assert checks["ffmpeg codec vp9"].status == "ok"
+    assert checks["ffmpeg codec hevc"].status == "warn"
+    assert checks["ffmpeg codec av1"].status == "warn"
+    monkeypatch.setattr(encoder_mod, "available_encoders", lambda exe=None: frozenset())
+    monkeypatch.setattr(encoder_mod, "hardware_encoder", lambda codec, *, vt_quality=None, exe=None: None)
+    h264 = {check.name: check for check in cli._check_ffmpeg()}["ffmpeg codec h264"]
+    assert (h264.status, h264.blocking) == ("fail", True)

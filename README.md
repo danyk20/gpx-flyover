@@ -38,9 +38,11 @@ second by second.
 - **Real sun and shadows** for the date and time of your activity.
 - **Peak and place labels** from OpenStreetMap.
 - **Geotagged photos**: the movement pauses while a photo card is shown and the camera circles the spot.
-- **Three formats**: 16:9 (1920×1080), 9:16 (1080×1920) and 1:1 (1080×1080), 30 fps, H.264.
-- **Resumable renders**, and overlay-only re-encoding (about 1.5 minutes for a 60 s 1080p video) without re-rendering
-  the 3D frames.
+- **Three formats**: 16:9 (1920×1080), 9:16 (1080×1920) and 1:1 (1080×1080), 30 fps.
+- **Small files at high quality**: H.264, HEVC (H.265), VP9 or AV1, with quality defaults tuned with VMAF, encoded on
+  the Mac's hardware encoder when it has one.
+- **Resumable renders**, and re-encoding with a new overlay or codec without re-rendering the 3D frames (22 s for a
+  60 s 1080p video on an M2).
 
 ## How it works
 
@@ -50,7 +52,7 @@ GPX ─► parse & clean ─► metrics ─► timeline ─► per-frame state �
               CesiumJS in headless Chromium (Playwright) ◄──────┘
                               │  raw 3D frames (JPEG, resumable)
                               ▼
-              Pillow overlay compositor ─► ffmpeg (H.264) ─► video.mp4
+              Pillow overlay compositor ─► ffmpeg (H.264, HEVC, VP9, AV1) ─► video.mp4
 ```
 
 Python does all the logic: parsing, metrics, camera, overlay and encoding. The browser only draws the 3D scene it is
@@ -176,7 +178,7 @@ The most useful keys of each section, with their defaults:
 
 | Section | Keys (default) |
 |---|---|
-| `video` | `format` (`landscape`), `width` (null), `height` (null), `scale` (1.0), `fps` (30), `duration_s` (60.0), `codec` (`libx264`), `crf` (18), `x264_preset` (`slow`), `frame_ext` (`jpg`), `jpeg_quality` (92) |
+| `video` | `format` (`landscape`), `width` (null), `height` (null), `scale` (1.0), `fps` (30), `duration_s` (60.0), `codec` (`h264`), `encoder` (`auto`), `bitrate_mbps` (null), `crf` (null), `vt_quality` (null), `x264_preset` (`slow`), `frame_ext` (`jpg`), `jpeg_quality` (92) |
 | `renderer` | `backend` (`cesium`), `provider` (`cesium`), `cesium_version` (`1.148.1`), `browser_channel` (`chromium`), `google_tiles_via` (`ion`), `quality` (`standard`), `tile_timeout_s` (30.0), `persistent_cache` (true) |
 | `camera` | `mode` (`auto`), `range_m` (null), `pitch_deg` (-35.0), `fov_deg` (60.0), `min_clearance_m` (60.0), `avoid_occlusion` (true), `shot_min_s` (5.0), `shot_max_s` (10.0), `transition_s` (2.0), `orbit_deg_per_s` (12.0), `seed` (7) |
 | `timeline` | `pacing` (`time`), `compress_pauses` (true), `pause_factor` (0.02) |
@@ -213,6 +215,58 @@ uv run --frozen python scripts/make_demo_photos.py my-run.gpx out/demo-photos --
 The script writes sample JPEGs at evenly spaced points along the track. Each has its time and GPS position set, and
 shows its number and local time. `--count` sets how many photos to write (default 3).
 
+### Video encoding
+
+`video.codec` picks the codec. The output's file suffix picks the container.
+
+| `video.codec` | Plays in | Output files |
+|---|---|---|
+| `h264` (default) | every player, browser and platform | `.mp4`, `.mov`, `.mkv` |
+| `hevc` (H.265) | Apple devices, most phones and browsers (Windows: HEVC Video Extensions) | `.mp4`, `.mov`, `.mkv` |
+| `vp9` | Chrome, Firefox, Edge, VLC; QuickTime Player may not open it | `.mp4`, `.webm`, `.mkv` |
+| `av1` | recent browsers and VLC; QuickTime Player may not open it | `.mp4`, `.webm`, `.mkv` |
+
+`video.encoder: auto` (the default) encodes `h264` and `hevc` on the Mac's hardware encoder (VideoToolbox) when ffmpeg
+has it and a short test encode works. Otherwise it uses the software encoder, libx264 or libx265, and it also encodes
+again in software if the hardware encoder fails during an encode. `hardware` stops with an error instead, and
+`software` never uses the hardware encoder. VP9 (libvpx-vp9) and AV1 (SVT-AV1) always use software encoders. `doctor`
+lists the encoders of each codec, and the render summary shows the one used. Other systems use the software encoders:
+gpxflyover drives no NVIDIA, Intel or AMD hardware encoder yet.
+
+Without a bitrate, every encoder runs at constant quality: easy frames get fewer bits than detailed ones. The defaults
+were tuned with VMAF, which scores from 0 to 100 how close a video looks to its original, on a 20 s clip of a 1080p
+Google 3D flyover with its overlay. Each default is the smallest file with a mean VMAF of at least 96 and 95 % of the
+frames at 90 or more:
+
+| Codec | Encoder | Default | Google 3D clip | swisstopo clip | Encoding speed (M2) |
+|---|---|---|---|---|---|
+| `h264` | VideoToolbox (`auto`) | `vt_quality` 52 | 80 MB per minute, VMAF 96.5 | 41 MB per minute, VMAF 96.4 | 190 fps |
+| `hevc` | VideoToolbox (`auto`) | `vt_quality` 54 | 69 MB per minute, VMAF 96.2 | 33 MB per minute, VMAF 96.2 | 177 fps |
+| `h264` | libx264 (`software`) | `crf` 27 | 72 MB per minute, VMAF 97.2 | 42 MB per minute, VMAF 97.9 | 21–34 fps |
+| `hevc` | libx265 (`software`) | `crf` 27 | 86 MB per minute, VMAF 96.8 | 44 MB per minute, VMAF 98.1 | 21–25 fps |
+| `vp9` | libvpx-vp9 | `crf` 42 | 64 MB per minute, VMAF 96.7 | 30 MB per minute, VMAF 97.1 | 16–21 fps |
+| `av1` | SVT-AV1 | `crf` 44 | 54 MB per minute, VMAF 96.3 | 31 MB per minute, VMAF 97.6 | 55–63 fps |
+
+Sizes are for 1080p at 30 fps. Google 3D's photographed forests and towns need about twice the bits of swisstopo's
+imagery. At the same score, libx264 makes files 10 to 15 % smaller than VideoToolbox, but it encodes six to nine
+times slower: 1 to 1.5 min for a 60 s 1080p video instead of 10 s. VideoToolbox starts each video a little softer
+and reaches its full quality within the first second.
+
+To change the defaults:
+
+- `video.bitrate_mbps`: an average bitrate in Mbit/s instead of constant quality. The file size is then about
+  `bitrate_mbps × duration_s / 8` MB: `--set video.bitrate_mbps=8` makes a 60 s video of about 60 MB.
+- `video.vt_quality` (1–100, higher is better): VideoToolbox's constant quality.
+- `video.crf` (lower is better; 0–51 for libx264 and libx265, 0–63 for VP9 and AV1): the software encoders'
+  constant quality.
+- `video.x264_preset`: libx264's speed preset (`slow`).
+
+Encoding settings do not change the 3D frames, so `compose` re-encodes a finished run in a different codec:
+
+```bash
+uv run gpxflyover compose .gpxflyover/my-run-0123456789 -o flyover.webm --set video.codec=vp9
+```
+
 ### Resume and run directories
 
 Each render writes to a run directory, `.gpxflyover/<track>-<hash>/`, under `work_dir`. The directory holds:
@@ -244,11 +298,12 @@ Measured on an Apple M2 (macOS, ANGLE Metal), place labels from the cache:
 | 10 s draft, 360×640 (9:16) | 100 | 67 ms, 12 s | 64 ms, 11 s | 108 ms, 50 s |
 | 10 s draft, 360×360 (1:1) | 100 | 60 ms, 11 s | 58 ms, 10 s | 85 ms, 42 s |
 | 60 s preview (`--preview`), 640×360 | 600 | 49–50 ms, 35–50 s in all | – | – |
-| 60 s standard, 1920×1080, shadows on | 1,800 | 126 ms: 3 min 45 s of rendering, then 1 min 23 s of overlay and H.264 encoding; 5.4 min in all | – | – |
-| Overlay change only (`compose`), 1920×1080 | 1,800 | 91 s, no browser | – | – |
+| 60 s standard, 1920×1080, shadows on | 1,800 | 143 ms: 4 min 51 s of rendering, then 19 s of overlay and H.264 encoding; 5.2 min in all | – | – |
+| Overlay change only (`compose`), 1920×1080 | 1,800 | 22 s, no browser | – | – |
 
-The 60 s 1080p MP4 was 157 MB. Its run directory, with the JPEG frames, was 1.0 GB. `--clean` removes the frames after
-encoding.
+The 60 s 1080p MP4 was 43 MB with the default H.264 encoding, and 85 MB for the same track on google3d, whose
+photographed scenery needs more bits. The run directory, with the JPEG frames, was 1.0 GB. `--clean` removes the
+frames after encoding.
 
 Tile downloads dominate the time: the first frames of an area wait for their tiles, and Google 3D tiles load slower.
 google3d spends about 35 s per clip on its first tiles. Camera planning takes from 2 s (a 12 km run) to 14 s (a 25 km
@@ -276,6 +331,11 @@ Run `uv run gpxflyover doctor` first. It checks ffmpeg, the browser and WebGL, t
   `swisstopo`.
 - **Two renders at the same time**: the second render cannot share the browser profile. It uses a fresh profile, so
   its first tiles load more slowly.
+- **No hardware encoding on a Mac**: the render summary's "Encoder" row names a software encoder (libx264) when the
+  ffmpeg in use has no VideoToolbox encoder or its test encode failed. `doctor` lists the encoders of each codec, and
+  `-v` logs why a test encode failed. Homebrew's ffmpeg and the bundled one both include VideoToolbox.
+- **A video does not play**: HEVC, VP9 and AV1 need a recent player (see [Video encoding](#video-encoding)).
+  `compose` re-encodes the run as H.264 without rendering again: `--set video.codec=h264`.
 
 ## Development
 

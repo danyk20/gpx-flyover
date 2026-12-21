@@ -56,6 +56,7 @@ from gpxflyover.pipeline import PipelineError
 from gpxflyover.processing.clean import clean_track
 from gpxflyover.processing.metrics import compute_metrics
 from gpxflyover.render.cesium.providers import ProviderError, check_coverage
+from gpxflyover.video import encoder as encoder_mod
 from gpxflyover.video.encoder import EncoderError, ffmpeg_exe
 
 _ProgressCallback = Callable[[str, int, int], None]
@@ -408,6 +409,7 @@ def _print_render_summary(out_path: Path, run_dir: Path, cfg: AppConfig) -> None
     table.add_column()
     table.add_row("Output", escape(str(out_path)))
     table.add_row("Size", "--" if size_bytes is None else f"{size_bytes / 1_000_000:.1f} MB")
+    table.add_row("Encoder", escape(str(manifest.get("encoder") or "--")))
     if isinstance(n_frames, int):
         table.add_row("Duration", f"{n_frames / cfg.video.fps:.1f} s")
         table.add_row("Frames", str(n_frames))
@@ -418,7 +420,7 @@ def _print_render_summary(out_path: Path, run_dir: Path, cfg: AppConfig) -> None
     table.add_row("Incomplete frames", str(len(incomplete)))
     table.add_row("Attribution", escape(attribution_text))
     _CONSOLE.print(table)
-    _CONSOLE.print(f"HUD-only changes need no re-render: gpxflyover compose {escape(str(run_dir))}")
+    _CONSOLE.print(f"HUD and encoding changes need no re-render: gpxflyover compose {escape(str(run_dir))}")
 
 
 # ---------------------------------------------------------------- still
@@ -642,7 +644,8 @@ def compose(
         except KeyboardInterrupt:
             _ERR_CONSOLE.print("interrupted")
             raise typer.Exit(_INTERRUPTED_EXIT) from None
-        _CONSOLE.print(f"wrote {escape(str(out_path))}")
+        encoder = workdir.read_manifest(workdir.paths_for_root(run_dir)).get("encoder")
+        _CONSOLE.print(f"wrote {escape(str(out_path))}" + (f" with {escape(str(encoder))}" if encoder else ""))
 
 
 # ---------------------------------------------------------------- doctor
@@ -683,19 +686,27 @@ def _check_ffmpeg() -> list[_Check]:
         )
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         return [_Check("fail", "ffmpeg", f"not usable: {exc}", blocking=True)]
-    listing = encoders.stdout + encoders.stderr
+    if encoders.returncode != 0:
+        return [_Check("fail", "ffmpeg", f"{exe} -encoders failed: {_first_line(encoders.stderr)}", blocking=True)]
     checks = [_Check("ok", "ffmpeg", f"{exe}: {_first_line(version.stdout or version.stderr)}")]
-    if " libx264" in listing:
-        checks.append(_Check("ok", "ffmpeg encoder libx264", "available", blocking=True))
-    else:
-        checks.append(_Check("fail", "ffmpeg encoder libx264", "missing from ffmpeg -encoders", blocking=True))
-    if "h264_videotoolbox" in listing:
-        checks.append(_Check("ok", "ffmpeg encoder h264_videotoolbox", "available"))
-    else:
-        checks.append(
-            _Check("warn", "ffmpeg encoder h264_videotoolbox", "not available (optional, macOS hardware encoder)")
-        )
-    return checks
+    return checks + [_check_codec(exe, codec) for codec in encoder_mod.CODECS]
+
+
+def _check_codec(exe: str, codec: str) -> _Check:
+    """Which encoders a codec has here; h264 must have one. The hardware encoder is test-encoded."""
+    names = encoder_mod.available_encoders(exe)
+    software = encoder_mod.SOFTWARE_ENCODERS[codec]
+    hardware = encoder_mod.hardware_encoder(codec, exe=exe)
+    found = []
+    if hardware is not None:
+        found.append(f"{hardware.name} (hardware, preferred)")
+    if software in names:
+        found.append(f"{software} (software)")
+    if found:
+        return _Check("ok", f"ffmpeg codec {codec}", ", ".join(found), blocking=codec == "h264")
+    if codec == "h264":
+        return _Check("fail", "ffmpeg codec h264", f"no H.264 encoder: {software} is missing", blocking=True)
+    return _Check("warn", f"ffmpeg codec {codec}", f"not available ({software} is missing; optional)")
 
 
 def _check_browser(cfg: AppConfig) -> _Check:

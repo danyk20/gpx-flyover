@@ -57,7 +57,14 @@ from gpxflyover.processing.metrics import compute_metrics
 from gpxflyover.render.base import Renderer
 from gpxflyover.render.fake import FakeRenderer
 from gpxflyover.timeline import build_timeline
-from gpxflyover.video.encoder import FfmpegWriter, probe_video
+from gpxflyover.video.encoder import (
+    EncoderError,
+    FfmpegWriter,
+    VideoEncoder,
+    check_container,
+    probe_video,
+    select_encoder,
+)
 from gpxflyover.workdir import (
     SCENE_SECTIONS,
     RunPaths,
@@ -456,8 +463,13 @@ def _compose_and_encode(
     width: int,
     height: int,
     on_progress: _ProgressFn,
-) -> Path:
-    """HUD-composite every frame file and encode it to out_path (via a .partial file, then os.replace)."""
+    encoder: VideoEncoder,
+) -> tuple[Path, VideoEncoder]:
+    """HUD-composite every frame file and encode it to out_path (via a .partial file, then os.replace).
+
+    With video.encoder auto, a hardware encoder that fails during the encode is replaced by the software encoder
+    for one more attempt. Returns the output path and the encoder that wrote it.
+    """
     ext = cfg.video.frame_ext
     n_frames = prepared.timeline.n_frames
     missing = missing_frames(paths, n_frames, ext)
@@ -471,29 +483,33 @@ def _compose_and_encode(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     partial = out_path.with_name(f"{out_path.stem}.partial{out_path.suffix}")
     workers = min(_MAX_WORKERS, os.cpu_count() or 1)
-    with FfmpegWriter(
-        partial,
-        width,
-        height,
-        cfg.video.fps,
-        codec=cfg.video.codec,
-        crf=cfg.video.crf,
-        preset=cfg.video.x264_preset,
-        log_path=paths.root / "ffmpeg.log",
-    ) as writer:
-        compose_frames(
-            frame_files,
-            prepared.frames,
-            compositor,
-            writer,
-            workers=workers,
-            on_progress=lambda done, total: _progress(on_progress, "compose", done, total),
-        )
+
+    def encode(enc: VideoEncoder) -> None:
+        logger.info("encoding %s with %s", out_path.name, enc.describe())
+        with FfmpegWriter(partial, width, height, cfg.video.fps, enc, log_path=paths.root / "ffmpeg.log") as writer:
+            compose_frames(
+                frame_files,
+                prepared.frames,
+                compositor,
+                writer,
+                workers=workers,
+                on_progress=lambda done, total: _progress(on_progress, "compose", done, total),
+            )
+
+    try:
+        encode(encoder)
+    except EncoderError as exc:
+        if not (encoder.hardware and cfg.video.encoder == "auto"):
+            raise
+        logger.warning("%s failed (%s); encoding again with the software encoder", encoder.name, exc)
+        software = cfg.model_copy(update={"video": cfg.video.model_copy(update={"encoder": "software"})})
+        encoder = video_encoder(software, out_path)
+        encode(encoder)
     os.replace(partial, out_path)
     info = probe_video(out_path)
     if int(round(info["n_frames"])) != n_frames:
         logger.warning("encoded video has %d frames, expected %d", int(round(info["n_frames"])), n_frames)
-    return out_path
+    return out_path, encoder
 
 
 def _labels_digest(labels: Sequence[PlaceLabel]) -> str:
@@ -527,9 +543,27 @@ def _delete_frame_files(paths: RunPaths) -> None:
             old.unlink()
 
 
-def _record_output(manifest: dict[str, Any], out_path: Path) -> None:
+def _record_output(manifest: dict[str, Any], out_path: Path, encoder: VideoEncoder) -> None:
     outputs = [o for o in manifest.get("outputs", []) if o != str(out_path)]
     manifest["outputs"] = [*outputs, str(out_path)]
+    manifest["encoder"] = encoder.describe()
+
+
+def video_encoder(cfg: AppConfig, out_path: Path) -> VideoEncoder:
+    """The encoder for cfg.video, checked against out_path's file type. Called before any frame is rendered."""
+    video = cfg.video
+    try:
+        check_container(Path(out_path), video.codec)
+        return select_encoder(
+            video.codec,
+            video.encoder,
+            bitrate_mbps=video.bitrate_mbps,
+            crf=video.crf,
+            vt_quality=video.vt_quality,
+            x264_preset=video.x264_preset,
+        )
+    except (ValueError, EncoderError) as exc:
+        raise PipelineError(str(exc)) from None
 
 
 # ---------------------------------------------------------------- render
@@ -543,9 +577,10 @@ def render(
     clean_frames: bool = False,
     on_progress: Callable[[str, int, int], None] | None = None,
 ) -> Path:
-    """Render the missing frames into the run directory, then compose the HUD and encode the MP4 to out_path."""
+    """Render the missing frames into the run directory, then compose the HUD and encode the video to out_path."""
     gpx_path = Path(gpx_path)
     out_path = Path(out_path)
+    encoder = video_encoder(cfg, out_path)
     width, height = cfg.video.size()
     photo_paths: list[Path] = find_photos(cfg.photos.folder) if cfg.photos.folder is not None else []
     hsh = scene_hash(gpx_path, cfg, photo_paths)
@@ -567,6 +602,7 @@ def render(
             scene_hash_value=hsh,
             photo_paths=photo_paths,
             size=(width, height),
+            encoder=encoder,
             renderer_factory=renderer_factory,
             resume=resume,
             clean_frames=clean_frames,
@@ -587,6 +623,7 @@ def _render_run(
     scene_hash_value: str,
     photo_paths: list[Path],
     size: tuple[int, int],
+    encoder: VideoEncoder,
     renderer_factory: RendererFactory | None,
     resume: bool,
     clean_frames: bool,
@@ -681,9 +718,9 @@ def _render_run(
     manifest["status"] = "frames_done"
     write_manifest(paths, manifest)
 
-    out = _compose_and_encode(paths, prepared, cfg, out_path, width, height, on_progress)
+    out, encoder = _compose_and_encode(paths, prepared, cfg, out_path, width, height, on_progress, encoder)
     manifest["status"] = "encoded"
-    _record_output(manifest, out)
+    _record_output(manifest, out, encoder)
     write_manifest(paths, manifest)
     if clean_frames:
         shutil.rmtree(paths.frames_dir, ignore_errors=True)
@@ -824,6 +861,7 @@ def recompose(
     except ValueError as exc:
         raise PipelineError(f"run directory has an invalid config: {exc}") from exc
     use = cfg if cfg is not None else base
+    encoder = video_encoder(use, Path(out_path))
 
     new_scene, old_scene = scene_config(use), scene_config(base)
     if new_scene != old_scene:
@@ -841,7 +879,7 @@ def recompose(
             f"frame count changed ({prepared.timeline.n_frames} != {manifest.get('n_frames')}); run render instead"
         )
     width, height = use.video.size()
-    out = _compose_and_encode(paths, prepared, use, Path(out_path), width, height, on_progress)
-    _record_output(manifest, out)
+    out, encoder = _compose_and_encode(paths, prepared, use, Path(out_path), width, height, on_progress, encoder)
+    _record_output(manifest, out, encoder)
     write_manifest(paths, manifest)
     return out

@@ -298,3 +298,14 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   selection (`docs/plan/03-cesium-js-api.md` §9, 12). The camera controller's collision detection is off: it lifted a
   first frame's camera 152 m while tiles loaded; `cameraMoved` frames now go to the repair pass. Full re-render
   (one session, 5 min 45 s): only frames 1363–1370 changed, by 11–27 grey levels; the others stayed within 0.3.
+* Video encoding: `video.codec` is `h264`, `hevc`, `vp9` or `av1`; `video.encoder` `auto` (VideoToolbox for H.264
+  and HEVC when a test encode works, software otherwise or after a failed hardware encode), `hardware` or
+  `software`; `video.bitrate_mbps` and `video.vt_quality` are new. Defaults tuned with VMAF (libvmaf v0.6.1) on a
+  20 s 1080p clip of the google3d demo render with its HUD, against a lossless reference: the smallest setting with
+  a mean of at least 96 and a 5th percentile of at least 90. VideoToolbox q52 (h264) and q54 (hevc), libx264 CRF
+  27 (slow), libx265 CRF 27 (medium), libvpx-vp9 CRF 42, SVT-AV1 CRF 44 (preset 8); a swisstopo clip scored 96.2
+  to 98.1 with them. VideoToolbox's default GOP of 12 frames cost about a sixth of the file, so every encoder gets a
+  keyframe every 5 s; `-bf 2` and `-prio_speed 0` did not help. Frames are converted with BT.709 and tagged
+  (`setparams`: ffmpeg 9 takes the tags from the frames); the old BT.601 conversion shifted saturated colours by
+  up to 24 levels. Old configs and manifests keep loading; their default `libx264` at CRF 18 now means the new
+  defaults. `probe_video` counts packets instead of decoding (AV1: 40 s to 1 s for 20 s of 1080p).

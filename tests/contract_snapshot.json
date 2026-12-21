@@ -185,15 +185,18 @@
       },
       "VideoConfig": {
         "fields": {
-          "codec": "typing.Literal['libx264', 'h264_videotoolbox']",
-          "crf": "<class 'int'>",
+          "bitrate_mbps": "float | None",
+          "codec": "typing.Literal['h264', 'hevc', 'vp9', 'av1']",
+          "crf": "int | None",
           "duration_s": "<class 'float'>",
+          "encoder": "typing.Literal['auto', 'hardware', 'software']",
           "format": "typing.Literal['landscape', 'vertical', 'square']",
           "fps": "<class 'int'>",
           "frame_ext": "typing.Literal['jpg', 'png']",
           "height": "int | None",
           "jpeg_quality": "<class 'int'>",
           "scale": "<class 'float'>",
+          "vt_quality": "int | None",
           "width": "int | None",
           "x264_preset": "<class 'str'>"
         },
@@ -800,7 +803,8 @@
       "prepare": "(gpx_path: 'Path', cfg: 'AppConfig', *, fetch_labels: 'bool' = True) -> 'Prepared'",
       "recompose": "(run_dir: 'Path', out_path: 'Path', cfg: 'AppConfig | None' = None, *, on_progress: 'Callable[[str, int, int], None] | None' = None) -> 'Path'",
       "render": "(gpx_path: 'Path', out_path: 'Path', cfg: 'AppConfig', *, renderer_factory: 'RendererFactory | None' = None, resume: 'bool' = True, clean_frames: 'bool' = False, on_progress: 'Callable[[str, int, int], None] | None' = None) -> 'Path'",
-      "render_still": "(gpx_path: 'Path', out_png: 'Path', cfg: 'AppConfig', at: 'float', *, renderer_factory: 'RendererFactory | None' = None) -> 'Path'"
+      "render_still": "(gpx_path: 'Path', out_png: 'Path', cfg: 'AppConfig', at: 'float', *, renderer_factory: 'RendererFactory | None' = None) -> 'Path'",
+      "video_encoder": "(cfg: 'AppConfig', out_path: 'Path') -> 'VideoEncoder'"
     }
   },
   "gpxflyover.processing.clean": {
@@ -933,17 +937,48 @@
       "EncoderError": {},
       "FfmpegWriter": {
         "methods": {
-          "__init__": "(self, out_path: 'Path', width: 'int', height: 'int', fps: 'int', codec: 'str' = 'libx264', crf: 'int' = 18, preset: 'str' = 'slow', log_path: 'Path | None' = None) -> 'None'",
+          "__init__": "(self, out_path: 'Path', width: 'int', height: 'int', fps: 'int', encoder: 'VideoEncoder | None' = None, log_path: 'Path | None' = None) -> 'None'",
           "close": "(self) -> 'None'",
           "frames_written": "property",
           "write": "(self, frame: 'np.ndarray | Image.Image') -> 'None'"
         }
+      },
+      "VideoEncoder": {
+        "fields": {
+          "bitrate_mbps": "float | None",
+          "codec": "str",
+          "hardware": "bool",
+          "name": "str",
+          "preset": "str | None",
+          "quality": "int | None"
+        },
+        "methods": {
+          "__init__": "(self, codec: 'str', name: 'str', hardware: 'bool', quality: 'int | None' = None, bitrate_mbps: 'float | None' = None, preset: 'str | None' = None) -> None",
+          "describe": "(self) -> 'str'"
+        }
       }
     },
+    "constants": {
+      "CODECS": "tuple",
+      "CONTAINERS": "dict",
+      "CRF_RANGE": "dict",
+      "DEFAULT_CRF": "dict",
+      "DEFAULT_VT_QUALITY": "dict",
+      "ENCODER_MODES": "tuple",
+      "HARDWARE_ENCODERS": "dict",
+      "KEYFRAME_INTERVAL_S": "float",
+      "SOFTWARE_ENCODERS": "dict",
+      "VT_FALLBACK_BPP": "dict"
+    },
     "functions": {
-      "build_ffmpeg_cmd": "(out_path: 'Path', width: 'int', height: 'int', fps: 'int', codec: 'str' = 'libx264', crf: 'int' = 18, preset: 'str' = 'slow') -> 'list[str]'",
+      "available_encoders": "(exe: 'str | None' = None) -> 'frozenset[str]'",
+      "build_ffmpeg_cmd": "(out_path: 'Path', width: 'int', height: 'int', fps: 'int', encoder: 'VideoEncoder | None' = None) -> 'list[str]'",
+      "check_container": "(out_path: 'Path', codec: 'str') -> 'None'",
+      "encoder_args": "(encoder: 'VideoEncoder', width: 'int', height: 'int', fps: 'int') -> 'list[str]'",
       "ffmpeg_exe": "() -> 'str'",
-      "probe_video": "(path: 'Path') -> 'dict[str, float]'"
+      "hardware_encoder": "(codec: 'str', *, vt_quality: 'int | None' = None, exe: 'str | None' = None) -> 'VideoEncoder | None'",
+      "probe_video": "(path: 'Path') -> 'dict[str, float]'",
+      "select_encoder": "(codec: 'str' = 'h264', encoder: 'str' = 'auto', *, bitrate_mbps: 'float | None' = None, crf: 'int | None' = None, vt_quality: 'int | None' = None, x264_preset: 'str' = 'slow') -> 'VideoEncoder'"
     }
   },
   "gpxflyover.workdir": {

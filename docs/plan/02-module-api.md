@@ -395,13 +395,36 @@ def compose_frames(frame_paths: Sequence[Path], states: Sequence[FrameState], co
 ```python
 class EncoderError(RuntimeError): ...
 
+CODECS = ("h264", "hevc", "vp9", "av1")
+SOFTWARE_ENCODERS = {"h264": "libx264", "hevc": "libx265", "vp9": "libvpx-vp9", "av1": "libsvtav1"}
+HARDWARE_ENCODERS = {"h264": "h264_videotoolbox", "hevc": "hevc_videotoolbox"}  # macOS VideoToolbox
+DEFAULT_CRF: dict[str, int]  # per software encoder, tuned with VMAF (README "Video encoding")
+DEFAULT_VT_QUALITY: dict[str, int]  # VideoToolbox -q:v per hardware encoder
+CONTAINERS = {".mp4": (all four), ".mov": ("h264", "hevc"), ".mkv": (all four), ".webm": ("vp9", "av1")}
+
+@dataclass(frozen=True, slots=True)
+class VideoEncoder:
+    codec: str; name: str; hardware: bool
+    quality: int | None = None  # CRF or VideoToolbox -q:v; None -> bitrate
+    bitrate_mbps: float | None = None  # None with quality None -> VideoToolbox bits-per-pixel fallback
+    preset: str | None = None  # libx264
+    def describe(self) -> str: ...  # "hevc_videotoolbox (hardware, quality 55)"
+
 def ffmpeg_exe() -> str:
     """`ffmpeg` on PATH, else imageio_ffmpeg.get_ffmpeg_exe()."""
-def build_ffmpeg_cmd(out_path: Path, width: int, height: int, fps: int, codec: str = "libx264",
-                     crf: int = 18, preset: str = "slow") -> list[str]:
+def available_encoders(exe: str | None = None) -> frozenset[str]: ...  # cached `ffmpeg -encoders`
+def hardware_encoder(codec: str, *, vt_quality: int | None = None, exe: str | None = None) -> VideoEncoder | None:
+    """Working hardware encoder (a cached test encode decides), -q:v if supported, else bitrate mode."""
+def select_encoder(codec="h264", encoder="auto", *, bitrate_mbps=None, crf=None, vt_quality=None,
+                   x264_preset="slow") -> VideoEncoder:
+    """auto: hardware when it works, else software; hardware: EncoderError without one; software: never hardware."""
+def check_container(out_path: Path, codec: str) -> None: ...  # ValueError: suffix cannot hold the codec
+def encoder_args(encoder: VideoEncoder, width: int, height: int, fps: int) -> list[str]: ...  # -c:v ... -g
+def build_ffmpeg_cmd(out_path: Path, width: int, height: int, fps: int,
+                     encoder: VideoEncoder | None = None) -> list[str]:  # None: libx264 at DEFAULT_CRF
 class FfmpegWriter:
-    def __init__(self, out_path: Path, width: int, height: int, fps: int, codec: str = "libx264",
-                 crf: int = 18, preset: str = "slow", log_path: Path | None = None) -> None: ...
+    def __init__(self, out_path: Path, width: int, height: int, fps: int,
+                 encoder: VideoEncoder | None = None, log_path: Path | None = None) -> None: ...
     def __enter__(self) -> FfmpegWriter: ...
     def __exit__(self, *exc: object) -> None: ...
     def write(self, frame: np.ndarray | Image.Image) -> None: ...  # RGB uint8 (H, W, 3)
@@ -409,7 +432,7 @@ class FfmpegWriter:
     @property
     def frames_written(self) -> int: ...
 def probe_video(path: Path) -> dict[str, float]:
-    """{"width", "height", "fps", "n_frames", "duration_s"}."""
+    """{"width", "height", "fps", "n_frames", "duration_s"}: counts packets without decoding; duration = n / fps."""
 ```
 
 ## `workdir.py` — WP-18
@@ -419,7 +442,8 @@ SCENE_SECTIONS: tuple[str, ...] = ("video", "renderer", "camera", "timeline", "m
 RENDERER_IGNORED: tuple[str, ...] = ("headless", "browser_channel", "browser_args", "persistent_cache",
                                      "tile_timeout_s", "stable_iterations",
                                      "google_tiles_via")  # same Google tiles either way
-VIDEO_IGNORED: tuple[str, ...] = ("codec", "crf", "x264_preset")  # encoding only, raw frames unaffected
+VIDEO_IGNORED: tuple[str, ...] = (  # encoding only, raw frames unaffected
+    "codec", "encoder", "bitrate_mbps", "crf", "vt_quality", "x264_preset")
 
 @dataclass(frozen=True, slots=True)
 class RunPaths:

@@ -40,7 +40,14 @@ RENDERER_IGNORED: tuple[str, ...] = (
     "stable_iterations",
     "google_tiles_via",  # same Google tiles either way
 )
-VIDEO_IGNORED: tuple[str, ...] = ("codec", "crf", "x264_preset")  # encoding only, raw frames unaffected
+VIDEO_IGNORED: tuple[str, ...] = (  # encoding only, raw frames unaffected
+    "codec",
+    "encoder",
+    "bitrate_mbps",
+    "crf",
+    "vt_quality",
+    "x264_preset",
+)
 
 _STEM_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 _STEM_MAX_CHARS = 40

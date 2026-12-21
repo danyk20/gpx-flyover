@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 FORMAT_SIZES: dict[str, tuple[int, int]] = {
     "landscape": (1920, 1080),
@@ -33,6 +33,11 @@ def _default_browser_args() -> list[str]:
     return ["--ignore-gpu-blocklist"]
 
 
+# Before HEVC, VP9 and AV1, video.codec named the ffmpeg encoder and video.crf always had a value.
+_LEGACY_CODECS = ("libx264", "h264_videotoolbox")
+_LEGACY_DEFAULT_CRF = 18
+
+
 class VideoConfig(_Base):
     format: Literal["landscape", "vertical", "square"] = "landscape"
     width: int | None = None  # px; None -> FORMAT_SIZES[format]
@@ -40,11 +45,36 @@ class VideoConfig(_Base):
     scale: float = Field(1.0, gt=0.0, le=1.0)  # downscale for draft renders
     fps: int = Field(30, ge=1, le=120)
     duration_s: float = Field(60.0, gt=1.0)  # total video length
-    codec: Literal["libx264", "h264_videotoolbox"] = "libx264"
-    crf: int = Field(18, ge=0, le=51)
-    x264_preset: str = "slow"
+    # Encoding settings change no frame (workdir.VIDEO_IGNORED): `compose` re-encodes a run with new ones.
+    codec: Literal["h264", "hevc", "vp9", "av1"] = "h264"  # hevc, vp9, av1: smaller files, fewer players
+    encoder: Literal["auto", "hardware", "software"] = "auto"  # auto: hardware (VideoToolbox) when it works
+    bitrate_mbps: float | None = Field(None, gt=0.0, le=1000.0)  # average bitrate; None -> constant quality
+    crf: int | None = Field(None, ge=0, le=63)  # software encoders' constant quality; None -> tuned default
+    vt_quality: int | None = Field(None, ge=1, le=100)  # VideoToolbox constant quality; None -> tuned default
+    x264_preset: str = "slow"  # libx264 only
     frame_ext: Literal["jpg", "png"] = "jpg"
     jpeg_quality: int = Field(92, ge=50, le=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_codec_names(cls, data: Any) -> Any:
+        """Map the settings of older configs and run manifests, which name the encoder as the codec.
+
+        libx264 at the old default CRF of 18 was the old default, so it becomes today's default; libx264 at another
+        CRF stays a software encode at that CRF. h264_videotoolbox stays a hardware encode: crf never applied to it.
+        """
+        if not (isinstance(data, dict) and data.get("codec") in _LEGACY_CODECS):
+            return data
+        legacy = data["codec"]
+        data = {**data, "codec": "h264"}
+        if legacy == "h264_videotoolbox":
+            data.setdefault("encoder", "hardware")
+            data["crf"] = None
+        elif data.get("crf", _LEGACY_DEFAULT_CRF) == _LEGACY_DEFAULT_CRF:
+            data["crf"] = None
+        else:
+            data.setdefault("encoder", "software")
+        return data
 
     def size(self) -> tuple[int, int]:
         """Output (width, height) in px after `scale`; both even."""

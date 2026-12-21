@@ -295,11 +295,19 @@ class VideoConfig(_Base):
     scale: float = Field(1.0, gt=0.0, le=1.0)  # downscale for draft renders
     fps: int = Field(30, ge=1, le=120)
     duration_s: float = Field(60.0, gt=1.0)  # total video length
-    codec: Literal["libx264", "h264_videotoolbox"] = "libx264"
-    crf: int = Field(18, ge=0, le=51)
-    x264_preset: str = "slow"
+    # Encoding settings change no frame (workdir.VIDEO_IGNORED): `compose` re-encodes a run with new ones.
+    codec: Literal["h264", "hevc", "vp9", "av1"] = "h264"  # hevc, vp9, av1: smaller files, fewer players
+    encoder: Literal["auto", "hardware", "software"] = "auto"  # auto: hardware (VideoToolbox) when it works
+    bitrate_mbps: float | None = Field(None, gt=0.0, le=1000.0)  # average bitrate; None -> constant quality
+    crf: int | None = Field(None, ge=0, le=63)  # software encoders' constant quality; None -> tuned default
+    vt_quality: int | None = Field(None, ge=1, le=100)  # VideoToolbox constant quality; None -> tuned default
+    x264_preset: str = "slow"  # libx264 only
     frame_ext: Literal["jpg", "png"] = "jpg"
     jpeg_quality: int = Field(92, ge=50, le=100)
+
+    # A "before" validator maps the older codec values, so old YAML configs and run manifests keep loading:
+    # libx264 at crf 18 (the old defaults) -> h264 with today's defaults; libx264 at another crf -> h264 + software
+    # at that crf; h264_videotoolbox -> h264 + hardware, crf dropped (it never applied there).
 
     def size(self) -> tuple[int, int]:
         """Output (width, height) in px after `scale`; both even."""
