@@ -7,7 +7,9 @@ Run the quick ones with: pytest tests/test_cesium_renderer.py -m "cesium and not
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -19,8 +21,6 @@ from gpxflyover.config import LightingConfig, RendererConfig, TrackStyleConfig
 from gpxflyover.models import CameraPose, FrameRenderSpec, SceneSpec
 from gpxflyover.render.cesium.providers import ProviderError, build_init_config
 from gpxflyover.render.cesium.renderer import CesiumRenderer
-
-pytestmark = pytest.mark.cesium
 
 LAT0, LON0 = 47.37, 8.45
 TRACK_OFFSET_M = 3.0
@@ -104,6 +104,7 @@ def _resize_viewport(renderer: CesiumRenderer, width: int, height: int) -> None:
     renderer._require_page().set_viewport_size({"width": width, "height": height})
 
 
+@pytest.mark.cesium
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_provider_heights_scene_frame_and_credits(provider: str, tmp_path: Path) -> None:
     renderer = _renderer(provider, tmp_path)
@@ -138,6 +139,7 @@ def test_provider_heights_scene_frame_and_credits(provider: str, tmp_path: Path)
         _check_credits(provider, lines)
 
 
+@pytest.mark.cesium
 @pytest.mark.slow
 def test_swisstopo_memory_stays_bounded_and_recycle_renders(tmp_path: Path, monkeypatch, caplog) -> None:
     renderer = _renderer("swisstopo", tmp_path)
@@ -160,3 +162,191 @@ def test_swisstopo_memory_stays_bounded_and_recycle_renders(tmp_path: Path, monk
         assert any("recycling" in record.getMessage() for record in caplog.records)
         assert stats.tiles_loaded is True
         assert Image.open(tmp_path / "recycled.jpg").size == (640, 360)
+
+
+# ------------------------------------------------------------------ shared browser profile (WP-20f, offline)
+class _FakeContext:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeBrowser:
+    def is_connected(self) -> bool:
+        return True
+
+    def new_context(self, **kwargs: Any) -> _FakeContext:
+        return _FakeContext()
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeChromium:
+    def __init__(self, persistent_error: Exception | None = None) -> None:
+        self.persistent_error = persistent_error
+        self.persistent_calls = 0
+        self.launch_calls = 0
+
+    def launch_persistent_context(self, path: str, **kwargs: Any) -> _FakeContext:
+        self.persistent_calls += 1
+        if self.persistent_error is not None:
+            raise self.persistent_error
+        return _FakeContext()
+
+    def launch(self, **kwargs: Any) -> _FakeBrowser:
+        self.launch_calls += 1
+        return _FakeBrowser()
+
+
+class _FakePlaywright:
+    def __init__(self, chromium: _FakeChromium) -> None:
+        self.chromium = chromium
+
+    def stop(self) -> None:
+        pass
+
+
+def _offline_renderer(tmp_path: Path, chromium: _FakeChromium) -> CesiumRenderer:
+    """Renderer with fake Playwright objects; no token, browser or network is needed."""
+    config = RendererConfig(provider="swisstopo", persistent_cache=True)
+    renderer = CesiumRenderer(config, LightingConfig(), TrackStyleConfig(), 640, 360, tmp_path / "cache")
+    renderer._playwright = _FakePlaywright(chromium)  # type: ignore[assignment]
+    return renderer
+
+
+_VIEWPORT = {"width": 640, "height": 360}
+requires_flock = pytest.mark.skipif(renderer_module.fcntl is None, reason="POSIX file locks not available")
+
+
+@requires_flock
+def test_profile_lock_is_exclusive_and_released(tmp_path: Path) -> None:
+    lock_path = tmp_path / "chromium-profile.lock"
+    first = renderer_module._try_profile_lock(lock_path)
+    assert first is not None
+    assert renderer_module._try_profile_lock(lock_path) is None  # second acquisition is refused
+    first.close()
+    second = renderer_module._try_profile_lock(lock_path)
+    assert second is not None
+    second.close()
+
+
+@requires_flock
+def test_busy_profile_uses_fresh_browser_and_logs_info_once(tmp_path: Path, caplog) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    holder = renderer_module._try_profile_lock(cache / "chromium-profile.lock")
+    assert holder is not None
+    chromium = _FakeChromium()
+    renderer = _offline_renderer(tmp_path, chromium)
+    caplog.set_level(logging.INFO, logger=renderer_module.__name__)
+    try:
+        renderer._context = renderer._create_context(_VIEWPORT, {})
+        renderer._context = renderer._create_context(_VIEWPORT, {})  # e.g. a page restart
+        assert chromium.persistent_calls == 0
+        assert chromium.launch_calls == 1  # the browser is reused by the second context
+        messages = [r.getMessage() for r in caplog.records if "in use by another render" in r.getMessage()]
+        assert len(messages) == 1, messages
+        assert "tiles are downloaded again" in messages[0]
+    finally:
+        renderer.close()
+        holder.close()
+
+
+@requires_flock
+def test_persistent_launch_failure_warns_and_falls_back(tmp_path: Path, caplog) -> None:
+    error = RuntimeError("BrowserType.launch_persistent_context: Failed to create a ProcessSingleton\nCall log:\n  - x")
+    chromium = _FakeChromium(persistent_error=error)
+    renderer = _offline_renderer(tmp_path, chromium)
+    caplog.set_level(logging.WARNING, logger=renderer_module.__name__)
+    try:
+        renderer._context = renderer._create_context(_VIEWPORT, {})
+        assert chromium.persistent_calls == 1
+        assert chromium.launch_calls == 1
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1 and "ProcessSingleton" in warnings[0] and "Call log" not in warnings[0]
+        assert renderer._profile_lock_handle is None
+        free = renderer_module._try_profile_lock(tmp_path / "cache" / "chromium-profile.lock")
+        assert free is not None  # the lock was released
+        free.close()
+        # the fallback is sticky: no further persistent launch for this renderer
+        renderer._context = renderer._create_context(_VIEWPORT, {})
+        assert chromium.persistent_calls == 1
+    finally:
+        renderer.close()
+
+
+@requires_flock
+def test_close_releases_lock_and_is_safe_twice(tmp_path: Path) -> None:
+    chromium = _FakeChromium()
+    renderer = _offline_renderer(tmp_path, chromium)
+    renderer._context = renderer._create_context(_VIEWPORT, {})
+    assert renderer._profile_lock_handle is not None
+    renderer.close()
+    assert renderer._profile_lock_handle is None
+    free = renderer_module._try_profile_lock(tmp_path / "cache" / "chromium-profile.lock")
+    assert free is not None
+    free.close()
+    renderer.close()  # second call is harmless
+
+
+def test_close_after_failed_open_is_safe(tmp_path: Path) -> None:
+    renderer = _offline_renderer(tmp_path, _FakeChromium())
+    renderer.close()
+    renderer.close()
+
+
+def test_profile_dir_is_used_without_locking_when_fcntl_missing(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(renderer_module, "fcntl", None)
+    chromium = _FakeChromium()
+    renderer = _offline_renderer(tmp_path, chromium)
+    try:
+        renderer._context = renderer._create_context(_VIEWPORT, {})
+        assert chromium.persistent_calls == 1
+        assert renderer._profile_lock_handle is None
+    finally:
+        renderer.close()
+
+
+# ------------------------------------------------------------------ two renders on one profile (browser)
+@pytest.mark.cesium
+def test_two_renderers_share_cache_dir_at_once(tmp_path: Path) -> None:
+    """Two renderers on one cache dir are open at the same time (one thread each, as Playwright's sync API needs)."""
+    track = make_track(n=61, dt=10.0, speed=3.0, lat0=LAT0, lon0=LON0)
+    first = _renderer("swisstopo", tmp_path)
+    second = CesiumRenderer(
+        first.renderer_config, first.lighting, first.track_style, first.width, first.height, first.cache_dir
+    )
+    both_open = threading.Barrier(2)
+    errors: list[BaseException] = []
+    outputs = [tmp_path / "two-renderers-0.jpg", tmp_path / "two-renderers-1.jpg"]
+
+    def drive(renderer: CesiumRenderer, out: Path) -> None:
+        try:
+            try:
+                renderer.open()
+            except BaseException:
+                both_open.abort()  # release the other thread instead of letting it wait for us
+                raise
+            both_open.wait(timeout=renderer_module.PAGE_LOAD_TIMEOUT_MS / 1000)
+            surface = renderer.sample_heights(track.lat, track.lon)
+            renderer.load_scene(_scene(track, surface))
+            renderer.render_frame(_frame(track, surface, point_index=30), out)
+        except BaseException as exc:  # noqa: BLE001 - reported to the main thread below
+            errors.append(exc)
+        finally:
+            renderer.close()
+
+    threads = [
+        threading.Thread(target=drive, args=(renderer, out))
+        for renderer, out in zip((first, second), outputs, strict=True)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2 * renderer_module.PAGE_LOAD_TIMEOUT_MS / 1000 + 60)
+    assert not errors, errors
+    for out in outputs:
+        assert Image.open(out).size == (640, 360)

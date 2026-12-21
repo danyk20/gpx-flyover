@@ -7,6 +7,7 @@ from the thread that called open().
 from __future__ import annotations
 
 import base64
+import errno
 import io
 import logging
 import os
@@ -14,7 +15,7 @@ import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -27,9 +28,16 @@ from gpxflyover.render.base import Renderer
 from gpxflyover.render.cesium.providers import ProviderError, build_init_config
 from gpxflyover.render.cesium.server import StaticServer
 
+try:
+    import fcntl
+except ImportError:  # Windows: no POSIX file locks; the shared profile is used without a lock, as before
+    fcntl = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent / "web"
+_PROFILE_DIRNAME = "chromium-profile"  # persistent Chromium profile inside the cache dir
+_PROFILE_LOCK_NAME = "chromium-profile.lock"  # flock target that guards _PROFILE_DIRNAME
 HEAP_LIMIT_BYTES = 1_500_000_000  # recycle the page when the JS heap is above this (03 §9.10)
 HEAP_CHECK_EVERY_FRAMES = 100
 SAMPLE_BATCH = 1000  # points per sampleHeights call (terrain providers)
@@ -262,6 +270,8 @@ class CesiumRenderer(Renderer):
         self._webgl: dict[str, str] = {}
         self._page_error: str | None = None
         self._frames_rendered = 0
+        self._profile_lock_handle: TextIO | None = None  # held from the first persistent launch until close()
+        self._profile_disabled = False  # sticky for this instance: lock busy or launch failed -> fresh profile
 
     # ------------------------------------------------------------------ lifecycle
     def webgl_info(self) -> dict[str, str]:  # {"vendor", "renderer", "cesiumVersion"} after open()
@@ -296,6 +306,8 @@ class CesiumRenderer(Renderer):
             _quietly(self._server.stop)
             self._server = None
         self._page_error = None
+        # Released last: the persistent Chromium must be fully gone before another render may take the profile.
+        self._release_profile_lock()
 
     def _start_page(self) -> None:
         """Create a page on the page's own context, load index.html, run init and (if any) the last scene."""
@@ -303,17 +315,7 @@ class CesiumRenderer(Renderer):
             raise RuntimeError("renderer is not configured; call open()")
         cfg = self.renderer_config
         viewport = {"width": self.width, "height": self.height}
-        launch = self._launch_options()
-        if self._uses_profile():
-            profile = self.cache_dir / "chromium-profile"
-            profile.mkdir(parents=True, exist_ok=True)
-            self._context = self._playwright.chromium.launch_persistent_context(
-                str(profile), viewport=viewport, device_scale_factor=1, **launch
-            )
-        else:
-            if self._browser is None or not self._browser.is_connected():
-                self._browser = self._playwright.chromium.launch(**launch)
-            self._context = self._browser.new_context(viewport=viewport, device_scale_factor=1)
+        self._context = self._create_context(viewport, self._launch_options())
         page = self._context.new_page()
         page.on("console", self._on_console)
         page.on("pageerror", self._on_page_error)
@@ -355,6 +357,64 @@ class CesiumRenderer(Renderer):
 
     def _uses_profile(self) -> bool:
         return self.renderer_config.persistent_cache and self.renderer_config.provider != "google3d"
+
+    def _create_context(self, viewport: dict[str, int], launch: dict[str, Any]) -> BrowserContext:
+        """Browser context for one page: the persistent profile when it is free, else a fresh (non-persistent) one.
+
+        A busy profile (another render holds its lock) or a failing persistent launch switches this renderer to
+        fresh contexts for the rest of its life; a failing fresh launch raises as before.
+        """
+        if self._playwright is None:
+            raise RuntimeError("renderer is not configured; call open()")
+        if self._uses_profile() and self._lock_profile():
+            profile = self.cache_dir / _PROFILE_DIRNAME
+            profile.mkdir(parents=True, exist_ok=True)
+            try:
+                return self._playwright.chromium.launch_persistent_context(
+                    str(profile), viewport=viewport, device_scale_factor=1, **launch
+                )
+            except Exception as exc:  # noqa: BLE001 - any launch failure falls back; the reason is logged
+                logger.warning(
+                    "the browser cache %s could not be opened (%s); this render uses a fresh browser profile",
+                    profile,
+                    _first_line(_redact(str(exc))),
+                )
+                self._profile_disabled = True
+                self._release_profile_lock()
+        if self._browser is None or not self._browser.is_connected():
+            self._browser = self._playwright.chromium.launch(**launch)
+        return self._browser.new_context(viewport=viewport, device_scale_factor=1)
+
+    def _lock_profile(self) -> bool:
+        """True when this renderer holds the profile lock (or no lock is possible here). Decided once per instance."""
+        if self._profile_disabled:
+            return False
+        if self._profile_lock_handle is not None or fcntl is None:
+            return True
+        profile = self.cache_dir / _PROFILE_DIRNAME
+        lock_path = self.cache_dir / _PROFILE_LOCK_NAME
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            handle = _try_profile_lock(lock_path)
+        except OSError as exc:
+            logger.warning("could not lock %s (%s); this render uses a fresh browser profile", lock_path, exc)
+            self._profile_disabled = True
+            return False
+        if handle is None:
+            logger.info(
+                "the browser cache %s is in use by another render; this render uses a fresh browser profile "
+                "(tiles are downloaded again)",
+                profile,
+            )
+            self._profile_disabled = True
+            return False
+        self._profile_lock_handle = handle
+        return True
+
+    def _release_profile_lock(self) -> None:
+        if self._profile_lock_handle is not None:
+            handle, self._profile_lock_handle = self._profile_lock_handle, None
+            _quietly(handle.close)
 
     def _close_page_and_context(self) -> None:
         if self._page is not None:
@@ -477,6 +537,30 @@ class CesiumRenderer(Renderer):
         if used > HEAP_LIMIT_BYTES:
             logger.warning("JS heap is %.0f MB (limit %.0f MB)", used / 1e6, HEAP_LIMIT_BYTES / 1e6)
             self._recycle_page()
+
+
+def _first_line(text: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[0] if lines else "unknown error"
+
+
+def _try_profile_lock(lock_path: Path) -> TextIO | None:
+    """Take an exclusive, non-blocking flock on lock_path (POSIX only).
+
+    Returns the open lock file (keep it open; closing it releases the lock), or None when another
+    process or renderer holds the lock. The OS drops the lock when the process dies, so no stale locks remain.
+    """
+    if fcntl is None:
+        raise RuntimeError("file locks are not available on this platform")
+    handle = lock_path.open("a")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+            return None
+        raise
+    return handle
 
 
 def _quietly(action: Any) -> None:

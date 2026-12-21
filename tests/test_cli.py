@@ -543,3 +543,40 @@ def test_integration_compose_units_and_guard(tmp_path: Path) -> None:
     bad = runner.invoke(cli.app, ["compose", str(run_dir), "--set", "camera.seed=3", "-o", str(tmp_path / "c.mp4")])
     assert bad.exit_code == 1
     assert "render" in bad.output
+
+
+# ---------------------------------------------------------------- render: Playwright call log (WP-20f)
+_PLAYWRIGHT_LAUNCH_ERROR = (
+    "rendering failed at frame 0: BrowserType.launch_persistent_context: Failed to create a ProcessSingleton\n"
+    "Call log:\n"
+    "  - <launching> /path/to/chromium --user-data-dir=/cache/chromium-profile --no-sandbox\n"
+    "  - <launched> pid=123\n"
+)
+
+
+def test_playwright_call_log_is_dropped_from_the_error_line(
+    monkeypatch: pytest.MonkeyPatch, fake_workdir: None
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise PipelineError(_PLAYWRIGHT_LAUNCH_ERROR)
+
+    monkeypatch.setattr(pipeline, "render", boom)
+    result = runner.invoke(cli.app, ["render", str(CLIMB)])
+    assert result.exit_code == 1
+    error_lines = [line for line in result.output.splitlines() if line.startswith("error:")]
+    assert len(error_lines) == 1, result.output
+    assert "rendering failed at frame 0" in error_lines[0]
+    assert "Call log" not in result.output
+    assert "<launching>" not in result.output
+    assert "Traceback" not in result.output
+
+
+def test_verbose_keeps_playwright_error_unchanged(monkeypatch: pytest.MonkeyPatch, fake_workdir: None) -> None:
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise PipelineError(_PLAYWRIGHT_LAUNCH_ERROR)
+
+    monkeypatch.setattr(pipeline, "render", boom)
+    result = runner.invoke(cli.app, ["--verbose", "render", str(CLIMB)])
+    assert result.exit_code != 0
+    assert isinstance(result.exception, PipelineError)
+    assert str(result.exception) == _PLAYWRIGHT_LAUNCH_ERROR

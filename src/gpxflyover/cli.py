@@ -151,14 +151,16 @@ def _quiet_info_logs(ctx: typer.Context) -> Iterator[None]:
         logger.setLevel(previous)
 
 
+_CALL_LOG_MARKER = "\nCall log:"  # Playwright appends its launch call log after this marker
+
+
 def _error_message(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         return "; ".join(
             f"{'.'.join(str(part) for part in err['loc']) or 'config'}: {err['msg']}" for err in exc.errors()
         )
-    if isinstance(exc, KeyError) and exc.args:
-        return str(exc.args[0])
-    return str(exc)
+    text = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
+    return text.split(_CALL_LOG_MARKER, 1)[0].rstrip()
 
 
 @contextmanager
