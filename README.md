@@ -69,7 +69,8 @@ sinks.
 ## Installation
 
 ```bash
-# inside a clone of this repository
+git clone https://github.com/danyk20/gpx-flyover.git
+cd gpx-flyover
 uv sync
 uv run playwright install chromium
 cp .env.example .env          # then paste your CESIUM_ION_TOKEN
