@@ -6,6 +6,8 @@ from the thread that called open().
 
 from __future__ import annotations
 
+import base64
+import io
 import logging
 import os
 import re
@@ -15,9 +17,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from PIL import Image, ImageDraw
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
 from gpxflyover.config import LightingConfig, RendererConfig, TrackStyleConfig
+from gpxflyover.enrich.photos import load_photo_image
 from gpxflyover.models import FrameRenderSpec, RenderStats, SceneSpec
 from gpxflyover.render.base import Renderer
 from gpxflyover.render.cesium.providers import ProviderError, build_init_config
@@ -38,6 +42,9 @@ _EXTRA_BROWSER_ARGS = (
 )
 _REDACT_RE = re.compile(r"(?<!\w)(key|access_token|token)=[^&\s\"'<>]*", re.IGNORECASE)
 _HEAP_JS = "() => (performance.memory ? performance.memory.usedJSHeapSize : null)"
+_PLACEHOLDER_RGB = (255, 107, 53)  # pin colour used when a photo thumbnail cannot be made (WP-17)
+_THUMB_SUPERSAMPLE = 4  # the circular mask is drawn at 4x and downsampled for a smooth edge
+_THUMB_RING_BASE_PX = 16  # ring width = max(2, px // 16)
 
 
 def _redact(text: str) -> str:
@@ -88,8 +95,47 @@ def _fill_from_neighbours(values: np.ndarray) -> np.ndarray:
     return filled
 
 
-def _scene_payload(scene: SceneSpec) -> dict[str, Any]:
-    """loadScene argument (03 §3). Labels and photos are sent too; WP-06's JS ignores them."""
+def _center_square(img: Image.Image) -> Image.Image:
+    width, height = img.size
+    side = min(width, height)
+    left = (width - side) // 2
+    top = (height - side) // 2
+    return img.crop((left, top, left + side, top + side))
+
+
+def _round_pin(square: Image.Image, px: int) -> Image.Image:
+    """Circular RGBA pin of px x px: photo inside a circle, white ring, smooth edge (drawn at 4x, then reduced)."""
+    big = _THUMB_SUPERSAMPLE * px
+    ring = _THUMB_SUPERSAMPLE * max(2, px // _THUMB_RING_BASE_PX)
+    body = square.resize((big, big), Image.Resampling.LANCZOS).convert("RGBA")
+    mask = Image.new("L", (big, big), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, big - 1, big - 1), fill=255)
+    body.putalpha(mask)
+    ring_layer = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ring_layer)
+    draw.ellipse((0, 0, big - 1, big - 1), fill=(255, 255, 255, 255))
+    draw.ellipse((ring, ring, big - 1 - ring, big - 1 - ring), fill=(0, 0, 0, 0))
+    body = Image.alpha_composite(body, ring_layer)
+    return body.resize((px, px), Image.Resampling.LANCZOS)
+
+
+def _thumb_data_url(path: Path, px: int) -> str:
+    """PNG data URL of a round photo pin, px x px (WP-17). A photo that cannot be read gives an orange disc."""
+    if px < 1:
+        raise ValueError(f"thumbnail size must be at least 1 px, got {px}")
+    try:
+        photo = load_photo_image(path, 2 * px, 2 * px)
+        square = _center_square(photo)
+    except Exception as exc:  # noqa: BLE001 - a pin must always exist; the reason is logged
+        logger.warning("photo %s could not be read (%s); using a placeholder pin", path.name, exc)
+        square = Image.new("RGB", (px, px), _PLACEHOLDER_RGB)
+    buffer = io.BytesIO()
+    _round_pin(square, px).save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _scene_payload(scene: SceneSpec, thumb_px: int) -> dict[str, Any]:
+    """loadScene argument (03 §3): track, labels, photo pins and the start time."""
     n = len(scene.lat)
     for name, arr in (("lon", scene.lon), ("height_m", scene.height_m), ("segment", scene.segment)):
         if len(arr) != n:
@@ -111,7 +157,7 @@ def _scene_payload(scene: SceneSpec) -> dict[str, Any]:
     return {
         "track": track,
         "labels": _label_payload(scene),
-        "photos": _photo_payload(scene),
+        "photos": _photo_payload(scene, thumb_px),
         "startUtc": _utc_text(scene.start_utc),
     }
 
@@ -120,7 +166,8 @@ def _label_payload(scene: SceneSpec) -> list[dict[str, Any]]:
     if not scene.labels:
         return []
     if scene.label_heights_m is None or len(scene.label_heights_m) != len(scene.labels):
-        raise ValueError("label_heights_m must have one height per label")
+        logger.warning("label heights missing or of the wrong length; no place labels are drawn")
+        return []
     out = []
     for i, label in enumerate(scene.labels):
         ele = None if label.ele_m is None or not np.isfinite(label.ele_m) else int(round(label.ele_m))
@@ -138,12 +185,13 @@ def _label_payload(scene: SceneSpec) -> list[dict[str, Any]]:
     return out
 
 
-def _photo_payload(scene: SceneSpec) -> list[dict[str, Any]]:
+def _photo_payload(scene: SceneSpec, thumb_px: int) -> list[dict[str, Any]]:
     """Photo pins sit on the track point the photo belongs to (photo.lat/lon may be absent)."""
     if not scene.photos:
         return []
     if scene.photo_heights_m is None or len(scene.photo_heights_m) != len(scene.photos):
-        raise ValueError("photo_heights_m must have one height per photo")
+        logger.warning("photo heights missing or of the wrong length; no photo pins are drawn")
+        return []
     out = []
     for i, photo in enumerate(scene.photos):
         j = photo.point_index
@@ -153,6 +201,7 @@ def _photo_payload(scene: SceneSpec) -> list[dict[str, Any]]:
                 "lon": round(float(scene.lon[j]), 7),
                 "lat": round(float(scene.lat[j]), 7),
                 "h": round(float(scene.photo_heights_m[i]), 2),
+                "thumb": _thumb_data_url(photo.path, thumb_px),
             }
         )
     return out
@@ -161,20 +210,24 @@ def _photo_payload(scene: SceneSpec) -> list[dict[str, Any]]:
 def _frame_payload(spec: FrameRenderSpec) -> dict[str, Any]:
     pose = spec.pose
     return {
-        "index": spec.index,
+        "index": int(spec.index),
         "camera": {
-            "lon": pose.lon,
-            "lat": pose.lat,
-            "h": pose.height_m,
-            "heading": pose.heading_deg,
-            "pitch": pose.pitch_deg,
-            "roll": pose.roll_deg,
-            "fov": pose.fov_deg,
+            "lon": float(pose.lon),
+            "lat": float(pose.lat),
+            "h": float(pose.height_m),
+            "heading": float(pose.heading_deg),
+            "pitch": float(pose.pitch_deg),
+            "roll": float(pose.roll_deg),
+            "fov": float(pose.fov_deg),
         },
-        "progressIndex": spec.point_index,
-        "marker": {"lon": spec.marker_lon, "lat": spec.marker_lat, "h": spec.marker_height_m},
+        "progressIndex": int(spec.point_index),
+        "marker": {
+            "lon": float(spec.marker_lon),
+            "lat": float(spec.marker_lat),
+            "h": float(spec.marker_height_m),
+        },
         "utc": _utc_text(spec.utc),
-        "visiblePhotos": list(spec.visible_photos),
+        "visiblePhotos": [int(i) for i in spec.visible_photos],
     }
 
 
@@ -364,9 +417,10 @@ class CesiumRenderer(Renderer):
         return _fill_from_neighbours(heights)
 
     def load_scene(self, scene: SceneSpec) -> None:
-        """Upload the track (and, from WP-17, labels and photo pins). Called once, after open()."""
+        """Upload the track, place labels and photo pins (WP-17). Call after open(); a 2nd call replaces it."""
         page = self._require_page()
-        payload = _scene_payload(scene)
+        thumb_px = max(1, round(96 * min(self.width, self.height) / 1080))
+        payload = _scene_payload(scene, thumb_px)
         page.evaluate("scene => window.gpxfly.loadScene(scene)", payload)
         self._scene_payload = payload
 

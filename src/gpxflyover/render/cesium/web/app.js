@@ -15,6 +15,19 @@
   const TRAVELLED_FAIL_ALPHA = 0.5; // travelled track seen through trees and ridges
   const HALO_ALPHA = 0.35;
   const UI_LABELS = new Set(["Data attribution"]);
+  const RELIEF_SOFT = { lambert: 3.5, ambient: 0.45 }; // default sun relief: flat sunlit ground keeps its photographed light
+  const RELIEF_FULL = { lambert: 0.9, ambient: 0.3 }; // Cesium's defaults, lighting.terrainShading (much darker at low sun)
+  const SHADOW_DARKNESS = 0.8; // Cesium: light left in cast shadows (higher = lighter shadows); G3 brightness check
+  const SHADOW_MAP_SIZE = 4096;
+  const SHADOW_MAX_DISTANCE_M = 10000.0;
+  const PIN_SIZE_PX = 48; // at 1080 px short side; x scale
+  const PIN_ENLARGED = 1.6; // active photo
+  const PIN_LIFT_M = 25; // pin centre above the track point
+  const PIN_POLE_TOP_M = 18;
+  const LABEL_LIFT_M = 60; // label above the track point
+  const LABEL_POLE_TOP_M = 58;
+  const POLE_WIDTH_PX = 1.5; // x scale
+  const POLE_ALPHA = 0.6;
 
   const state = {
     viewer: null,
@@ -30,6 +43,12 @@
     halo: null,
     core: null,
     seenAttribution: [], // every data-attribution line seen on this page; never dropped (provider terms)
+    colors: null, // per-vertex [r, g, b, a] bytes of the travelled track, or null (solid accent)
+    labels: null, // LabelCollection of place labels (WP-17)
+    labelPoles: null, // PolylineCollection with the label poles
+    pins: null, // BillboardCollection of photo pins (WP-17); billboard.id = photo id
+    pinPoles: null, // PolylineCollection with the pin poles
+    creditScale: 1,
   };
 
   // ------------------------------------------------------------------ small helpers
@@ -142,6 +161,51 @@
     if (cfg.provider === "swisstopo") globe.baseColor = Cesium.Color.fromCssColorString(SWISSTOPO_BASE_COLOR);
   }
 
+  // Sun and shadows (03 §7, G3). Terrain that casts shadows is always Lambert-shaded by Cesium with the globe's
+  // lambertDiffuseMultiplier and vertexShadowDarkness, even with enableLighting off. Mean grey of the WP-17 test frame
+  // at 2026-12-18T09:00Z (sun about 12 deg high; unlit 76.5): Cesium's defaults 36.6, plus cast shadows 26.4 (darkness
+  // 0.6); RELIEF_SOFT 72.9, plus cast shadows 60.7 (darkness 0.8). Below the Eiger north face at 12:00Z (unlit 78.0):
+  // 66.9 and 63.1. Without cast shadows (RECEIVE_ONLY) the default sun left the terrain unchanged.
+  function applyLighting(lighting) {
+    const viewer = requireViewer();
+    const globe = viewer.scene.globe; // undefined for google3d (globe: false); viewer.terrainShadows would throw
+    if (!lighting.enable) {
+      viewer.shadows = false;
+      if (globe) globe.enableLighting = false;
+      return;
+    }
+    const atmosphere = viewer.scene.atmosphere;
+    if (atmosphere && "dynamicLighting" in atmosphere) {
+      atmosphere.dynamicLighting = Cesium.DynamicAtmosphereLightingType.SUNLIGHT;
+    }
+    if (!globe) {
+      viewer.shadows = false; // google3d: the photogrammetry already holds its light and shadows; only the sky follows the sun
+      return;
+    }
+    const relief = lighting.terrainShading ? RELIEF_FULL : RELIEF_SOFT;
+    globe.enableLighting = true;
+    globe.lambertDiffuseMultiplier = relief.lambert;
+    globe.vertexShadowDarkness = relief.ambient;
+    viewer.shadows = lighting.shadows;
+    if (!lighting.shadows) return;
+    viewer.terrainShadows = Cesium.ShadowMode.ENABLED; // mountains cast shadows into valleys at a low sun
+    const shadowMap = viewer.scene.shadowMap;
+    shadowMap.softShadows = true;
+    shadowMap.size = SHADOW_MAP_SIZE;
+    shadowMap.darkness = SHADOW_DARKNESS;
+    shadowMap.maximumDistance = SHADOW_MAX_DISTANCE_M;
+  }
+
+  // Credits scale with the frame and wrap inside the attribution zone (03 §8).
+  function applyCreditLayout(width, height) {
+    const scale = Math.min(width, height) / 1080;
+    const f = width > 1.2 * height ? 0.41 : 1.0;
+    const root = document.documentElement.style;
+    root.setProperty("--credit-scale", String(scale));
+    root.setProperty("--credit-max-width", (f * width) / scale - 20 + "px");
+    state.creditScale = scale;
+  }
+
   // Cesium rejects with a RequestErrorEvent (not an Error), which reaches Python as a bare minified class name.
   function googleTilesetError(err, cfg) {
     const status = err && (err.statusCode || (err.response && err.response.status));
@@ -182,6 +246,8 @@
     state.terrain = setup.terrain;
     state.viewer = new Cesium.Viewer("cesiumContainer", viewerOptions(cfg, setup));
     configureViewer(state.viewer, cfg);
+    applyLighting(cfg.lighting);
+    applyCreditLayout(cfg.width, cfg.height);
     if (cfg.provider === "google3d") await addGoogleTileset(cfg);
     return {
       ok: true,
@@ -265,6 +331,28 @@
     });
   }
 
+  // Travelled line with one colour per vertex (WP-17 colour-by). Same vertex format for the depth-fail appearance.
+  function makeColorLine(positions, colors, width, failColor) {
+    const geometry = new Cesium.PolylineGeometry({
+      positions,
+      width,
+      colors,
+      colorsPerVertex: true,
+      arcType: Cesium.ArcType.NONE,
+      vertexFormat: Cesium.PolylineMaterialAppearance.VERTEX_FORMAT,
+    });
+    return new Cesium.Primitive({
+      geometryInstances: new Cesium.GeometryInstance({ geometry }),
+      appearance: new Cesium.PolylineColorAppearance(),
+      depthFailAppearance: solidAppearance(failColor),
+      asynchronous: false,
+    });
+  }
+
+  function byteColor(c) {
+    return Cesium.Color.fromBytes(c[0], c[1], c[2], c[3]);
+  }
+
   function replaceCollection(old) {
     const scene = requireViewer().scene;
     if (old) scene.primitives.remove(old); // destroys the collection and its primitives
@@ -307,14 +395,119 @@
     state.markerCollection = points;
   }
 
+  function removeCollection(key) {
+    if (!state[key]) return;
+    requireViewer().scene.primitives.remove(state[key]); // destroys the collection and its primitives
+    state[key] = null;
+  }
+
+  // Place labels: text, pole from the ground to the label (03 §7). Heights are in the renderer frame.
+  function labelText(label) {
+    const isPeak = label.kind === "peak" || label.kind === "saddle";
+    if (!isPeak) return label.name;
+    return "\u25B2 " + label.name + (label.ele != null ? " " + label.ele + " m" : "");
+  }
+
+  function buildLabels(labels) {
+    const scene = requireViewer().scene;
+    const scale = state.cfg.scale;
+    removeCollection("labels");
+    removeCollection("labelPoles");
+    state.labels = new Cesium.LabelCollection();
+    state.labelPoles = new Cesium.PolylineCollection();
+    scene.primitives.add(state.labels);
+    scene.primitives.add(state.labelPoles);
+    const poleMaterial = Cesium.Material.fromType("Color", {
+      color: Cesium.Color.WHITE.withAlpha(POLE_ALPHA),
+    });
+    for (const label of labels) {
+      state.labels.add({
+        id: label.id,
+        position: Cesium.Cartesian3.fromDegrees(label.lon, label.lat, label.h + LABEL_LIFT_M),
+        text: labelText(label),
+        font: '600 ' + Math.round(26 * scale) + 'px "Helvetica Neue", Helvetica, Arial, sans-serif',
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK.withAlpha(0.75),
+        outlineWidth: 4,
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 15000),
+        scaleByDistance: new Cesium.NearFarScalar(1000, 1.0, 15000, 0.55),
+        translucencyByDistance: new Cesium.NearFarScalar(10000, 1.0, 15000, 0.0),
+      });
+      state.labelPoles.add({
+        positions: [
+          Cesium.Cartesian3.fromDegrees(label.lon, label.lat, label.h),
+          Cesium.Cartesian3.fromDegrees(label.lon, label.lat, label.h + LABEL_POLE_TOP_M),
+        ],
+        width: POLE_WIDTH_PX * scale,
+        material: poleMaterial,
+      });
+    }
+  }
+
+  function decodeImage(src) {
+    const img = new Image();
+    img.src = src;
+    return img.decode().catch(() => null); // a broken thumbnail leaves an empty pin; the frame still renders
+  }
+
+  // Photo pins: round thumbnails on poles (03 §7). Images are decoded before they are added, so a pin never shows late.
+  async function buildPhotoPins(photos) {
+    const scene = requireViewer().scene;
+    const scale = state.cfg.scale;
+    await Promise.all(photos.map((p) => decodeImage(p.thumb)));
+    removeCollection("pins");
+    removeCollection("pinPoles");
+    state.pins = new Cesium.BillboardCollection();
+    state.pinPoles = new Cesium.PolylineCollection();
+    scene.primitives.add(state.pins);
+    scene.primitives.add(state.pinPoles);
+    const poleMaterial = Cesium.Material.fromType("Color", {
+      color: Cesium.Color.WHITE.withAlpha(POLE_ALPHA),
+    });
+    const size = PIN_SIZE_PX * scale;
+    for (const p of photos) {
+      state.pins.add({
+        id: p.id,
+        position: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.h + PIN_LIFT_M),
+        image: p.thumb,
+        width: size,
+        height: size,
+        verticalOrigin: Cesium.VerticalOrigin.CENTER,
+        disableDepthTestDistance: 5000,
+      });
+      state.pinPoles.add({
+        positions: [
+          Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.h),
+          Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.h + PIN_POLE_TOP_M),
+        ],
+        width: POLE_WIDTH_PX * scale,
+        material: poleMaterial,
+      });
+    }
+  }
+
+  function pinsReady() {
+    if (!state.pins) return true;
+    for (let i = 0; i < state.pins.length; i++) {
+      if (state.pins.get(i).ready === false) return false;
+    }
+    return true;
+  }
+
   async function loadScene(scene) {
     requireViewer();
     state.track = buildTrack(scene.track);
+    state.colors = scene.track.colors || null;
     state.travelledKey = null;
     if (state.cfg.style.showRemaining) addRemainingTrack();
     else state.remaining = replaceCollection(state.remaining);
     createMarker();
-    setPhotoPins([]); // photo pins arrive with WP-17
+    buildLabels(scene.labels || []);
+    await buildPhotoPins(scene.photos || []);
+    setPhotoPins([]);
     return { ok: true, vertices: state.track.positions.length };
   }
 
@@ -332,11 +525,17 @@
       if (seg.start > index) break;
       const end = Math.min(seg.end, index);
       const positions = state.track.positions.slice(seg.start, end + 1);
+      const colors = state.colors ? state.colors.slice(seg.start, end + 1).map(byteColor) : null;
       if (end === index) {
         const last = positions[positions.length - 1];
-        if (!Cesium.Cartesian3.equals(last, markerPos)) positions.push(markerPos);
+        if (!Cesium.Cartesian3.equals(last, markerPos)) {
+          positions.push(markerPos);
+          if (colors) colors.push(byteColor(state.colors[index])); // the marker takes the colour of progressIndex
+        }
       }
-      if (positions.length >= 2) state.travelled.add(makeLine(positions, width, accent, failColor));
+      if (positions.length < 2) continue;
+      if (colors) state.travelled.add(makeColorLine(positions, colors, width, failColor));
+      else state.travelled.add(makeLine(positions, width, accent, failColor));
     }
   }
 
@@ -352,9 +551,16 @@
     setMarker(marker);
   }
 
+  // Every pin is always shown; the active photo (visiblePhotos) is enlarged.
   function setPhotoPins(visiblePhotos) {
-    // WP-17 adds photo pins here; WP-06 draws none.
-    void visiblePhotos;
+    if (!state.pins) return;
+    const base = PIN_SIZE_PX * state.cfg.scale;
+    for (let i = 0; i < state.pins.length; i++) {
+      const pin = state.pins.get(i);
+      const size = visiblePhotos.includes(pin.id) ? base * PIN_ENLARGED : base;
+      pin.width = size;
+      pin.height = size;
+    }
   }
 
   // ------------------------------------------------------------------ frame loop
@@ -380,7 +586,7 @@
     const globe = requireViewer().scene.globe;
     const globeReady = !globe || !globe.show || globe.tilesLoaded;
     const tilesetReady = !state.tileset || state.tileset.tilesLoaded;
-    return globeReady && tilesetReady;
+    return globeReady && tilesetReady && pinsReady();
   }
 
   async function renderFrame(f, o) {
@@ -460,8 +666,9 @@
     const extra = rememberAttribution().filter((line) => !shown.has(line));
     box.textContent = extra.join("\n");
     box.style.display = extra.length > 0 ? "block" : "none";
+    // Both blocks are zoomed by --credit-scale, so offsets are given in unzoomed px (screen px / scale).
     const container = document.querySelector(".cesium-widget-credits");
-    const containerHeight = container ? container.offsetHeight : 0;
+    const containerHeight = container ? container.getBoundingClientRect().height / state.creditScale : 0;
     box.style.bottom = 8 + containerHeight + 4 + "px";
   }
 
@@ -470,6 +677,23 @@
   }
 
   // ------------------------------------------------------------------ public API
-  window.gpxfly = { init, sampleHeights, loadScene, renderFrame, credits };
+  // Test-only: the lighting settings in effect (names of the Cesium enums), so tests need no pixels.
+  function lightingState() {
+    const viewer = requireViewer();
+    const globe = viewer.scene.globe;
+    const shadowName = globe
+      ? Object.keys(Cesium.ShadowMode).find((k) => Cesium.ShadowMode[k] === globe.shadows)
+      : undefined;
+    return {
+      shadows: viewer.shadows,
+      terrainShadows: shadowName || null,
+      enableLighting: globe ? globe.enableLighting : false,
+      lambert: globe ? globe.lambertDiffuseMultiplier : null,
+      ambient: globe ? globe.vertexShadowDarkness : null,
+      darkness: viewer.scene.shadowMap ? viewer.scene.shadowMap.darkness : null,
+    };
+  }
+
+  window.gpxfly = { init, sampleHeights, loadScene, renderFrame, credits, _lightingState: lightingState };
   window.gpxflyReady = true;
 })();
