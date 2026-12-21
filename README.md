@@ -4,19 +4,21 @@
 
 **Turn a GPX track into a cinematic 3D flyover video: real terrain, a camera that films itself, and live activity data.**
 
+<img src="docs/images/readme_landscape.jpg" alt="Flyover of the Hardergrat ridge with Lake Brienz, Lake Thun and Interlaken" width="800">
+
+<sub>The Hardergrat from Interlaken Ost to Brienzer Rothorn, rendered with the default camera. Route © OpenStreetMap
+contributors (ODbL); terrain and imagery © swisstopo; walking times modelled, not recorded.</sub>
+
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/packaged%20with-uv-DE5FE9)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-![Status](https://img.shields.io/badge/status-in%20development-orange)
+![Status](https://img.shields.io/badge/status-v1%20complete-brightgreen)
 
 </div>
 
-> **Status: early development.** The design is complete ([PLAN.md](PLAN.md)) and the implementation is being built
-> in waves ([progress](docs/plan/STATUS.md)). Waves 1 to 4 of 5 are done: GPX reading and cleaning, metrics, timeline,
-> the auto-director camera, HUD layouts, map labels, photo pins, sun lighting, the CesiumJS renderer, video
-> encoding, the resumable render pipeline and the commands below work and are tested. Wave 5 checks
-> full-quality renders with every map provider and finishes this README.
+> **Status:** everything planned for v1 works (package version 0.1.0, not yet released). See
+> [CHANGELOG.md](CHANGELOG.md) for what it contains. The design is in [PLAN.md](PLAN.md).
 
 ## What it does
 
@@ -37,7 +39,8 @@ second by second.
 - **Peak and place labels** from OpenStreetMap.
 - **Geotagged photos**: the movement pauses while a photo card is shown and the camera circles the spot.
 - **Three formats**: 16:9 (1920×1080), 9:16 (1080×1920) and 1:1 (1080×1080), 30 fps, H.264.
-- **Resumable renders**, and overlay-only re-encoding in minutes without re-rendering the 3D frames.
+- **Resumable renders**, and overlay-only re-encoding (about 1.5 minutes for a 60 s 1080p video) without re-rendering
+  the 3D frames.
 
 ## How it works
 
@@ -79,7 +82,7 @@ uv run gpxflyover --help
 # Inspect a track: distance, climb, pace, heart rate, which map sources cover it
 uv run gpxflyover info my-run.gpx
 
-# Quick low-resolution preview (a few minutes)
+# Quick low-resolution preview (a 60 s preview takes 35 to 50 s, see Performance)
 uv run gpxflyover render my-run.gpx --preview
 
 # Full-quality vertical video on Swiss terrain, with photos
@@ -95,6 +98,15 @@ uv run gpxflyover compose .gpxflyover/my-run-<hash> --set hud.units=imperial -o 
 uv run gpxflyover doctor
 ```
 
+Useful flags for `render`:
+
+- `--no-labels`: skip the place labels, so no request goes to Overpass.
+- `--no-resume`: delete the earlier frames of this scene and render them all again.
+- `--clean`: delete the frame files after the MP4 is written, to save disk space.
+
+Press Ctrl-C to stop a render. It exits with code 130 and saves its progress. Run the same command again to resume.
+Frames that are already rendered are kept. See [Resume and run directories](#resume-and-run-directories).
+
 ### Map data providers
 
 | Provider | Coverage | Terrain and imagery | Needs |
@@ -102,6 +114,16 @@ uv run gpxflyover doctor
 | `cesium` | worldwide | Cesium World Terrain + Cesium ion aerial imagery | Cesium ion token |
 | `swisstopo` | Switzerland | swissALTI3D + SWISSIMAGE 10 cm | nothing |
 | `google3d` | many cities and landscapes worldwide | Google Photorealistic 3D Tiles | Cesium ion token, or a Google Maps API key with `renderer.google_tiles_via: key`; each render starts one session, which counts against the account's quota |
+
+The keys come from your Cesium ion account (`CESIUM_ION_TOKEN`) and from Google Cloud (`GOOGLE_MAPS_API_KEY`, used only
+with `renderer.google_tiles_via: key`). Put them in `.env` in the project folder, or set them as environment variables;
+an existing environment variable wins over `.env`. gpxflyover never writes keys to files or logs.
+
+Choose the provider by area:
+
+- `swisstopo`: the best detail inside Switzerland. It needs no account.
+- `cesium`: anywhere in the world.
+- `google3d`: cities, with 3D buildings and trees. It uses the quota.
 
 ### Formats and presets
 
@@ -112,6 +134,28 @@ uv run gpxflyover doctor
 | `square` | 1080×1080 | social feeds |
 | `draft` | ⅓ size, 10 fps, no shadows | fast previews (`--preview`) |
 
+<p align="center">
+  <img src="docs/images/readme_vertical.jpg" alt="Vertical 9:16 frame of the Hardergrat" width="270">
+  <img src="docs/images/readme_square.jpg" alt="Square 1:1 frame of the Hardergrat with the chase camera" width="360">
+</p>
+
+<p align="center"><sub>Vertical (9:16) and square (1:1) frames of the same route. Route © OpenStreetMap contributors
+(ODbL); terrain and imagery © swisstopo.</sub></p>
+
+### Camera
+
+In `auto` mode (the default) the auto director strings together overview, orbit, front, side and chase shots. It
+keeps the camera clear of the terrain and circles a spot when a photo is shown. `camera.mode` also accepts `chase`,
+`side`, `front`, `orbit` or `overview`; any of these uses that one shot for the whole video.
+
+<p align="center">
+  <img src="docs/images/readme_overview.jpg" alt="Overview shot of the Hardergrat" width="400">
+  <img src="docs/images/readme_chase.jpg" alt="Chase camera on the rock ridge above Lake Brienz" width="400">
+</p>
+
+<p align="center"><sub>Left: overview shot. Right: chase camera on the rock ridge above Lake Brienz. Route ©
+OpenStreetMap contributors (ODbL); terrain and imagery © swisstopo.</sub></p>
+
 ### Configuration
 
 Settings are layered: defaults ← presets ← YAML file (`--config`) ← command-line options ← `--set section.key=value`.
@@ -120,9 +164,117 @@ Every setting and its default is defined in [`src/gpxflyover/config.py`](src/gpx
 ```yaml
 video: {format: vertical, duration_s: 45}
 renderer: {provider: swisstopo, quality: high}
-camera: {mode: auto, pitch_deg: -40}
+camera: {mode: chase, range_m: 1500, pitch_deg: -30}
 hud: {units: metric, stats: [pace, hr, altitude, distance, elapsed, gain]}
 ```
+
+`pitch_deg` takes effect with `camera.mode: chase`. In `mode: auto` the director picks each shot's pitch itself.
+`range_m` sets the camera distance in every mode.
+
+The most useful keys of each section, with their defaults:
+
+| Section | Keys (default) |
+|---|---|
+| `video` | `format` (`landscape`), `width` (null), `height` (null), `scale` (1.0), `fps` (30), `duration_s` (60.0), `codec` (`libx264`), `crf` (18), `x264_preset` (`slow`), `frame_ext` (`jpg`), `jpeg_quality` (92) |
+| `renderer` | `backend` (`cesium`), `provider` (`cesium`), `cesium_version` (`1.148.1`), `browser_channel` (`chromium`), `google_tiles_via` (`ion`), `quality` (`standard`), `tile_timeout_s` (30.0), `persistent_cache` (true) |
+| `camera` | `mode` (`auto`), `range_m` (null), `pitch_deg` (-35.0), `fov_deg` (60.0), `min_clearance_m` (60.0), `avoid_occlusion` (true), `shot_min_s` (5.0), `shot_max_s` (10.0), `transition_s` (2.0), `orbit_deg_per_s` (12.0), `seed` (7) |
+| `timeline` | `pacing` (`time`), `compress_pauses` (true), `pause_factor` (0.02) |
+| `metrics` | `speed_window_s` (15.0), `elevation_window_s` (21.0), `gain_threshold_m` (3.0), `grade_window_m` (40.0), `moving_speed_kmh` (1.0), `min_pause_s` (20.0) |
+| `lighting` | `mode` (`real`), `fixed_local_time` (`11:00`), `shadows` (true), `terrain_shading` (false), `timezone` (`auto`) |
+| `track_style` | `color_by` (`speed`), `width_px` (6.0), `show_remaining` (true) |
+| `labels` | `enabled` (true), `kinds` (`peak`, `city`, `town`, `village`, `water`), `max_labels` (20), `max_distance_m` (2500.0), `overpass_url` (`https://overpass-api.de/api/interpreter`) |
+| `photos` | `folder` (null), `max_distance_m` (150.0), `time_offset_s` (0.0), `hold_s` (2.0), `display_s` (3.5), `max_photos` (15), `min_gap_s` (6.0) |
+| `hud` | `enabled` (true), `units` (`metric`), `speed_mode` (`auto`), `stats` (pace, hr, altitude, distance, elapsed, gain, grade, cadence), `hr_max` (null), `title` (null), `subtitle` (null), `show_minimap` (true), `show_elevation` (true) |
+| `work_dir` | `.gpxflyover` |
+
+`null` means `None` in `config.py`. The table lists the keys you are most likely to change. Read `config.py` for the
+rest.
+
+### Photos
+
+Pass a folder of JPEG photos with `--photos DIR` or `photos.folder`. gpxflyover reads the EXIF capture time (and its
+offset) and the GPS position of each photo. It places a photo by GPS first: the nearest track point within
+`photos.max_distance_m` (150 m). If that fails, it places the photo by its capture time. A photo with neither is not
+placed, and the log says so.
+
+- `photos.time_offset_s` corrects a camera whose clock is wrong. It is added to every photo time.
+- At each photo the movement pauses for `photos.hold_s` (2 s of video). The photo card stays on screen for
+  `photos.display_s` (3.5 s).
+- A photo that is less than `photos.min_gap_s` (6 s of video) after the previous card is skipped. The log says how
+  many photos were skipped.
+
+To try the feature with sample photos, run:
+
+```bash
+uv run --frozen python scripts/make_demo_photos.py my-run.gpx out/demo-photos --count 3
+```
+
+The script writes sample JPEGs at evenly spaced points along the track. Each has its time and GPS position set, and
+shows its number and local time. `--count` sets how many photos to write (default 3).
+
+### Resume and run directories
+
+Each render writes to a run directory, `.gpxflyover/<track>-<hash>/`, under `work_dir`. The directory holds:
+
+- `frames/`: the raw 3D frames, one JPEG per frame
+- `manifest.json`: the render settings, the status and the outputs
+- `camera.json`: the camera plan, so the shots stay the same on a rerun
+- `labels.json`: the place labels the frames were drawn with
+- `render.log`: the log of this run
+
+The hash covers only the settings that change the 3D frames, the GPX file's bytes and the photo files' names,
+sizes and times. HUD and encoding settings are not in the hash. Change them and run `compose` on the run
+directory: it re-encodes the existing frames without rendering again.
+
+- A rerun of the same command continues where the last run stopped, and renders only the missing frames.
+- Place labels are stored with the run. A resume with stored labels never asks Overpass again. If the stored list is
+  empty, the resume asks Overpass again.
+- `--no-resume` deletes the frames, `camera.json`, `labels.json` and `manifest.json`, and renders every frame again.
+- `--clean` deletes the frames after the MP4 is written. The MP4 and the other files stay. Afterwards `compose` has no
+  frames to work with, and a later `render` renders them again.
+
+### Performance
+
+Measured on an Apple M2 (macOS, ANGLE Metal), place labels from the cache:
+
+| Video | Frames | swisstopo | cesium | google3d |
+|---|---|---|---|---|
+| 10 s draft, 640×360 (16:9) | 100 | 75 ms per frame, 14 s in all | 91 ms, 15 s | 112 ms, 51 s |
+| 10 s draft, 360×640 (9:16) | 100 | 67 ms, 12 s | 64 ms, 11 s | 108 ms, 50 s |
+| 10 s draft, 360×360 (1:1) | 100 | 60 ms, 11 s | 58 ms, 10 s | 85 ms, 42 s |
+| 60 s preview (`--preview`), 640×360 | 600 | 49–50 ms, 35–50 s in all | – | – |
+| 60 s standard, 1920×1080, shadows on | 1,800 | 126 ms: 3 min 45 s of rendering, then 1 min 23 s of overlay and H.264 encoding; 5.4 min in all | – | – |
+| Overlay change only (`compose`), 1920×1080 | 1,800 | 91 s, no browser | – | – |
+
+The 60 s 1080p MP4 was 157 MB. Its run directory, with the JPEG frames, was 1.0 GB. `--clean` removes the frames after
+encoding.
+
+Tile downloads dominate the time: the first frames of an area wait for their tiles, and Google 3D tiles load slower.
+google3d spends about 35 s per clip on its first tiles. Camera planning takes from 2 s (a 12 km run) to 14 s (a 25 km
+mountain route).
+
+### Troubleshooting
+
+Run `uv run gpxflyover doctor` first. It checks ffmpeg, the browser and WebGL, the tokens, the network and the fonts.
+
+- **"WebGL runs in software (SwiftShader)"**: `doctor` reports this when WebGL runs on the CPU. A frame then takes
+  about 15 times as long. Keep `renderer.browser_channel` at `chromium` (the default), not `default`, and keep the GPU
+  flags in `renderer.browser_args` (`--use-angle=metal` on macOS is set by default).
+- **Incomplete frames**: some frames were drawn before their terrain tiles finished loading. `renderer.tile_timeout_s`
+  (30 s by default) sets how long a frame waits. After the render, a repair pass redraws these frames. If some still
+  are incomplete, the summary shows a count under "Incomplete frames". Rerun the same command to try them again.
+- **swisstopo outside Switzerland**: swisstopo only covers Switzerland. `gpxflyover info` shows the provider coverage
+  of your track. Use `cesium` or `google3d` for other areas.
+- **Missing token**: `cesium` and `google3d` need `CESIUM_ION_TOKEN`. `google3d` with `renderer.google_tiles_via: key`
+  needs `GOOGLE_MAPS_API_KEY` instead. `doctor` shows which values are set. It never shows their contents.
+- **Overpass overloaded**: `doctor` shows Overpass with a yellow `!` warning. A render waits up to about 3.5 minutes
+  for Overpass (three attempts), then continues without place labels. Rerun the command later to get the labels, use
+  `--no-labels`, or set `labels.overpass_url` to another Overpass instance.
+- **Google 3D quota**: each `google3d` render starts one session, which counts against the quota of your Cesium ion
+  or Google account. When the quota is used up, check the account's usage on the provider's site, or use `cesium` or
+  `swisstopo`.
+- **Two renders at the same time**: the second render cannot share the browser profile. It uses a fresh profile, so
+  its first tiles load more slowly.
 
 ## Development
 
@@ -132,6 +284,9 @@ uv run pytest -m cesium            # renderer tests: browser, internet and token
 uv run ruff check . && uv run ruff format --check .
 uvx pre-commit install             # git hooks: ruff, plus guards against secrets and personal data
 ```
+
+`uv run pytest -m cesium` also runs a `google3d` test. Each `google3d` test starts one Google 3D Tiles session, which
+counts against the quota. To skip them, run `uv run pytest -m cesium -k "not google3d"`.
 
 Conventions are in [CONTRIBUTING.md](CONTRIBUTING.md). The architecture, design decisions and work-package
 specifications are in [PLAN.md](PLAN.md) and [docs/plan/](docs/plan/).
@@ -159,8 +314,9 @@ paragliding and flight tracks, an offline renderer, and FIT/TCX input. See [PLAN
   on-screen credits are kept visible in every frame and must not be removed.
 - The Cesium ion Community plan is for non-commercial use. Check each provider's terms before using videos
   commercially.
-- Your GPX files and photos stay on your computer. Tile servers see which area is rendered, and the label lookup sends
-  the track's bounding box to the Overpass API (`--no-labels` turns it off).
+- The label lookup sends the track's bounding box, widened by `labels.max_distance_m` (2.5 km), to the Overpass API.
+  `--no-labels` turns this off. The tile servers see which area is rendered.
+- Everything else stays on your computer: your GPX files, photos, frames and the video.
 - Personal GPX files and `.env` are git-ignored and blocked by a pre-commit hook.
 
 ## License
