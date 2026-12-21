@@ -143,6 +143,8 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
 * Housekeeping: two Chromium processes left over from Wave 1 test runs (their Python parents were gone) and a hung agent
   shell were stopped. WP-19 should make sure an interrupted render closes the browser.
 * Google key (2026-12-21, after the user enabled the Map Tiles API): 2D roadmap and satellite tiles load with the key,
-  but Photorealistic 3D Tiles `root.json` still answers 404 "Requested entity was not found". Google's EEA rule (projects
-  created after 8 July 2025 with an EEA billing address) blocks satellite and 3D tiles with 403, so it does not explain
-  this; the cause is open. `google_tiles_via="ion"` stays the default.
+  but Photorealistic 3D Tiles `root.json` answered 404 "Requested entity was not found" for about 20 minutes after the
+  API was enabled (then some tile requests still 404'd and `sampleHeights` timed out). From 17:22 the key works: 31 height
+  samples in 1.6 s (190 tile responses, all 200) and a key-path frame renders in 1.3 s with the Google credits. So the
+  404 was propagation delay, not Google's EEA rule (that one blocks satellite and 3D tiles with 403).
+  `google_tiles_via="ion"` stays the default; the user's key is used with `google_tiles_via="key"`.
