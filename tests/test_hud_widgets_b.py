@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import time
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import REPO_ROOT, make_frames, make_metrics, make_track
+from conftest import REPO_ROOT, make_frames, make_metrics, make_track, mean_call_ms, time_budget_ms
 from PIL import Image
 
 from gpxflyover.config import HudConfig
@@ -142,11 +141,8 @@ def test_elevation_mean_draw_time_under_10_ms() -> None:
     widget = ElevationProfileWidget(ELEVATION_BOX)
     widget.prepare(_ctx(track, metrics))
     canvas = _blank()
-    start = time.perf_counter()
-    for state in frames:
-        widget.draw(canvas, state)
-    per_frame_ms = (time.perf_counter() - start) * 1000.0 / len(frames)
-    assert per_frame_ms < 10.0, f"{per_frame_ms:.2f} ms per frame"
+    per_frame_ms = mean_call_ms(lambda state: widget.draw(canvas, state), frames)
+    assert per_frame_ms < time_budget_ms(10.0), f"{per_frame_ms:.2f} ms per frame"
 
 
 # ---------------------------------------------------------------- mini-map
@@ -188,11 +184,8 @@ def test_minimap_mean_draw_time_under_10_ms() -> None:
     widget = MinimapWidget(MINIMAP_BOX)
     widget.prepare(_ctx(track, metrics))
     canvas = _blank()
-    start = time.perf_counter()
-    for state in frames:
-        widget.draw(canvas, state)
-    per_frame_ms = (time.perf_counter() - start) * 1000.0 / len(frames)
-    assert per_frame_ms < 10.0, f"{per_frame_ms:.2f} ms per frame"
+    per_frame_ms = mean_call_ms(lambda state: widget.draw(canvas, state), frames)
+    assert per_frame_ms < time_budget_ms(10.0), f"{per_frame_ms:.2f} ms per frame"
 
 
 def test_minimap_route_with_long_track_is_strided() -> None:

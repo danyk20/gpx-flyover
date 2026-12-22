@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import make_frames, make_metrics, make_track
+from conftest import make_frames, make_metrics, make_track, mean_call_ms, time_budget_ms
 from PIL import Image
 
 from gpxflyover.config import HudConfig
@@ -191,9 +190,5 @@ def test_composite_is_fast_at_full_hd() -> None:
     compositor = HudCompositor(layout_for("landscape"), ctx)
     states = make_frames(track, metrics, n_frames=20)
     frame = Image.new("RGB", (width, height), (90, 120, 150))
-    compositor.composite(frame, states[0])  # warm-up: font loading and caches
-    start = time.perf_counter()
-    for state in states:
-        compositor.composite(frame, state)
-    mean_ms = (time.perf_counter() - start) / len(states) * 1000.0
-    assert mean_ms < 60.0, f"mean composite time {mean_ms:.1f} ms"
+    mean_ms = mean_call_ms(lambda state: compositor.composite(frame, state), states)
+    assert mean_ms < time_budget_ms(60.0), f"mean composite time {mean_ms:.1f} ms"

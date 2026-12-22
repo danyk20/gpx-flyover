@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
-import time
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import REPO_ROOT, TRACK_START, make_frames, make_metrics, make_track
+from conftest import REPO_ROOT, TRACK_START, make_frames, make_metrics, make_track, mean_call_ms, time_budget_ms
 from PIL import Image
 
 from gpxflyover.config import HudConfig
@@ -153,11 +152,8 @@ def test_stats_draw_time_under_budget() -> None:
     widget = StatsWidget(STATS_BOX)
     widget.prepare(ctx)
     canvas = blank_canvas()
-    start = time.perf_counter()
-    for state in frames:
-        widget.draw(canvas, state)
-    mean_ms = (time.perf_counter() - start) * 1000.0 / len(frames)
-    assert mean_ms < 15.0, f"stats draw took {mean_ms:.1f} ms per frame"
+    mean_ms = mean_call_ms(lambda state: widget.draw(canvas, state), frames)
+    assert mean_ms < time_budget_ms(15.0), f"stats draw took {mean_ms:.1f} ms per frame"
 
 
 # ---------------------------------------------------------------- title

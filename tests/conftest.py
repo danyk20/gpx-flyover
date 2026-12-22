@@ -1,8 +1,11 @@
-"""Shared fixtures and synthetic-data helpers. Pure numpy: no dependency on unimplemented modules."""
+"""Shared fixtures, synthetic-data and timing helpers. Pure numpy: no dependency on unimplemented modules."""
 
 from __future__ import annotations
 
 import math
+import os
+import time
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -15,6 +18,31 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 M_PER_DEG = 111_195.0
 TRACK_START = datetime(2026, 6, 1, 8, 0, 0, tzinfo=UTC)
+# GitHub's shared Ubuntu runners drew the mini-map in 10-11 ms per frame, 2.3-2.5 times an M2's 4.4 ms.
+CI_SLOWDOWN = 3.0
+
+
+def time_budget_ms(budget_ms: float) -> float:
+    """A timing test's limit: budget_ms on a developer machine, CI_SLOWDOWN times it where CI is set, as on GitHub."""
+    on_ci = os.environ.get("CI", "").strip().lower() not in ("", "0", "false")
+    return budget_ms * CI_SLOWDOWN if on_ci else budget_ms
+
+
+def mean_call_ms[T](call: Callable[[T], object], items: Sequence[T], passes: int = 3) -> float:
+    """Mean time of call(item) over items in ms, from the fastest of `passes` passes.
+
+    The fastest pass leaves out one-time costs (font loading, first-use caches) and moments when other work slows the
+    machine down, while a real slowdown slows every pass.
+    """
+    if not items or passes < 1:
+        raise ValueError("mean_call_ms needs items and passes >= 1")
+    fastest = math.inf
+    for _ in range(passes):
+        start = time.perf_counter()
+        for item in items:
+            call(item)
+        fastest = min(fastest, time.perf_counter() - start)
+    return fastest * 1000.0 / len(items)
 
 
 def make_track(

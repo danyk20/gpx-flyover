@@ -1,9 +1,12 @@
-"""Tests for the synthetic helpers in conftest.py (they are used by every later test module)."""
+"""Tests for the synthetic-data and timing helpers in conftest.py (they are used by every later test module)."""
 
 from __future__ import annotations
 
+import time
+
 import numpy as np
-from conftest import make_frames, make_metrics, make_track
+import pytest
+from conftest import CI_SLOWDOWN, make_frames, make_metrics, make_track, mean_call_ms, time_budget_ms
 
 from gpxflyover.models import Phase
 
@@ -64,3 +67,33 @@ def test_make_frames_shapes_and_monotonic_values() -> None:
     assert track_t[0] == 0.0 and abs(track_t[-1] - track.t[-1]) < 1e-9
     assert frames[0].utc == track.start_time
     assert "hr" in frames[0].sensors
+
+
+@pytest.mark.parametrize(
+    ("value", "on_ci"), [(None, False), ("", False), ("0", False), ("false", False), ("true", True), ("1", True)]
+)
+def test_time_budget_ms_allows_ci_runners_more_time(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, on_ci: bool
+) -> None:
+    if value is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", value)
+    assert time_budget_ms(10.0) == (10.0 * CI_SLOWDOWN if on_ci else 10.0)
+
+
+def test_mean_call_ms_reports_the_fastest_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    costs = iter([0.030, 0.030, 0.010, 0.012, 0.020, 0.020])  # seconds: three passes over two items
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+
+    def call(_item: int) -> None:
+        clock[0] += next(costs)
+
+    assert mean_call_ms(call, [1, 2]) == pytest.approx(11.0)  # the 22 ms pass, not the 60 ms first one
+
+
+@pytest.mark.parametrize(("items", "passes"), [([], 3), ([1], 0)])
+def test_mean_call_ms_needs_items_and_a_pass(items: list[int], passes: int) -> None:
+    with pytest.raises(ValueError, match="mean_call_ms"):
+        mean_call_ms(lambda _item: None, items, passes)
