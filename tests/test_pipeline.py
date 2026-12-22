@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,13 +23,17 @@ from gpxflyover.geo import haversine_m
 from gpxflyover.io.gpx_reader import read_gpx
 from gpxflyover.models import FrameRenderSpec, Phase, Photo, PlaceLabel, RenderStats
 from gpxflyover.pipeline import (
+    _SIDE_OFFSETS_M,
     PipelineError,
     Prepared,
     _camera_poses,
     _canopy_smoothed,
     _effective_lighting,
+    _flight_heights,
     _hold_ranges,
+    _local_percentile,
     _moving_mask,
+    _side_points,
     _solar_elevation_deg,
     build_scene,
     lighting_utc,
@@ -719,6 +725,257 @@ def test_canopy_smoothing_keeps_nan_and_does_not_spread_it() -> None:
     others = np.setdiff1d(np.arange(out.size), [30, 31])
     assert np.isfinite(out[others]).all()
     assert np.all((out[others] >= 499.5) & (out[others] <= 525.5))
+
+
+# ---------------------------------------------------------------- google3d: the line follows the bare ground
+GEOID_M = 47.0  # the photo mesh (ellipsoidal heights) lies this far above swisstopo's terrain (about sea level)
+M_PER_DEG = 111_195.0
+
+
+def _strip(track, start_m: float, end_m: float, half_width_m: float = 30.0, crown_m: float = 22.0):
+    """Tree crowns crown_m high within half_width_m of an eastbound track, from start_m to end_m along it."""
+    lat0, lon0 = float(track.lat[0]), float(track.lon[0])
+
+    def crowns(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+        north = (np.asarray(lat) - lat0) * M_PER_DEG
+        east = (np.asarray(lon) - lon0) * M_PER_DEG * math.cos(math.radians(lat0))
+        inside = (np.abs(north) < half_width_m) & (east >= start_m) & (east <= end_m)
+        return np.where(inside, crown_m, 0.0)
+
+    return crowns
+
+
+class MeshRenderer(FakeRenderer):
+    """google3d stand-in: the photo mesh is a sloping ground plus tree crowns. models maps the ground sources that
+    answer to how far below the mesh's frame each model's frame lies at (lat, lon)."""
+
+    def __init__(self, track, crowns, models) -> None:
+        super().__init__(640, 360)
+        self.lat0, self.lon0 = float(track.lat[0]), float(track.lon[0])
+        self.crowns = crowns
+        self.models = models
+        self.ground_calls: list[tuple[str, int]] = []
+
+    def ground(self, lat, lon) -> np.ndarray:
+        return 500.0 + 2000.0 * (np.asarray(lat) - self.lat0) + 1000.0 * (np.asarray(lon) - self.lon0)
+
+    def sample_heights(self, lat, lon):
+        return self.ground(lat, lon) + self.crowns(lat, lon)
+
+    def sample_ground_heights(self, lat, lon, source):
+        self.ground_calls.append((source, len(lat)))
+        if source not in self.models:
+            return None
+        return self.ground(lat, lon) - self.models[source](np.asarray(lat), np.asarray(lon))
+
+
+def _swisstopo_frame(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:  # noqa: ARG001
+    return np.full(np.shape(lat), GEOID_M)
+
+
+def _line_m(tmp_path: Path, track, renderer, **extra: object) -> np.ndarray:
+    cfg = _cfg(tmp_path, renderer={"provider": "google3d"}, **extra)
+    return build_scene(_prepared_from_track(track), renderer, cfg).height_m - cfg.renderer.track_offset_m
+
+
+def test_google3d_line_runs_on_the_ground_under_trees(tmp_path: Path) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)  # 600 m east, inside Switzerland
+    crowns = _strip(track, 100.0, 400.0)
+    renderer = MeshRenderer(track, crowns, {"swisstopo": _swisstopo_frame})
+    line = _line_m(tmp_path, track, renderer)
+    ground = renderer.ground(track.lat, track.lon)
+    under = crowns(track.lat, track.lon) > 0.0
+    assert under.any() and (~under).any()
+    np.testing.assert_allclose(line[~under], ground[~under], atol=1e-6)  # open ground: the mesh itself
+    np.testing.assert_allclose(line[under], ground[under] + 1.0, atol=1e-6)  # 1 m above the forest floor
+    assert {source for source, _ in renderer.ground_calls} == {"swisstopo"}
+
+
+def test_google3d_offset_comes_from_beside_a_track_that_is_all_under_trees(tmp_path: Path) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    renderer = MeshRenderer(track, _strip(track, -10.0, 700.0), {"swisstopo": _swisstopo_frame})
+    line = _line_m(tmp_path, track, renderer)
+    np.testing.assert_allclose(line, renderer.ground(track.lat, track.lon) + 1.0, atol=1e-6)
+
+
+def test_google3d_outside_switzerland_uses_world_terrain_with_a_local_offset(tmp_path: Path) -> None:
+    track = make_track(n=301, dt=1.0, speed=5.0, heading_deg=90.0, lat0=48.5, lon0=9.0)  # 1.5 km, Germany
+    crowns = _strip(track, 300.0, 700.0)  # a forest longer than the 300 m window
+
+    def world_frame(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:  # noqa: ARG001
+        east = (lon - track.lon[0]) * M_PER_DEG * math.cos(math.radians(48.5))
+        return -4.0 + 2.0 * np.sin(2.0 * np.pi * east / 3000.0)  # World Terrain's error changes slowly
+
+    renderer = MeshRenderer(track, crowns, {"swisstopo": _swisstopo_frame, "world": world_frame})
+    line = _line_m(tmp_path, track, renderer)
+    ground = renderer.ground(track.lat, track.lon)
+    under = crowns(track.lat, track.lon) > 0.0
+    assert np.all(np.abs(line[~under] - ground[~under]) < 1.0)
+    assert np.all(np.abs(line[under] - ground[under] - 1.0) < 1.0)
+    assert {source for source, _ in renderer.ground_calls} == {"world"}  # swisstopo has no data there
+
+
+def test_google3d_falls_back_to_world_terrain_without_swisstopo(tmp_path: Path) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    crowns = _strip(track, 100.0, 400.0)
+    renderer = MeshRenderer(track, crowns, {"world": lambda lat, lon: np.full(np.shape(lat), -3.0)})  # noqa: ARG005
+    line = _line_m(tmp_path, track, renderer)
+    np.testing.assert_allclose(
+        line, renderer.ground(track.lat, track.lon) + np.where(crowns(track.lat, track.lon) > 0, 1.0, 0.0), atol=1e-6
+    )
+    assert [source for source, _ in renderer.ground_calls][:2] == ["swisstopo", "world"]
+
+
+def test_google3d_without_a_ground_model_warns_and_smooths_the_canopy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    renderer = MeshRenderer(track, _strip(track, 100.0, 400.0), {})
+    with caplog.at_level(logging.WARNING, logger="gpxflyover.pipeline"):
+        line = _line_m(tmp_path, track, renderer)
+    surface = renderer.sample_heights(track.lat, track.lon)
+    np.testing.assert_allclose(line, _canopy_smoothed(surface, track.lat, track.lon, track.segment))
+    assert "no bare-ground heights" in caplog.text
+
+
+def test_terrain_providers_need_no_ground_model(tmp_path: Path) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    renderer = MeshRenderer(track, _strip(track, 100.0, 400.0), {"swisstopo": _swisstopo_frame})
+    cfg = _cfg(tmp_path, renderer={"provider": "swisstopo"})
+    scene = build_scene(_prepared_from_track(track), renderer, cfg)
+    surface = renderer.sample_heights(track.lat, track.lon)
+    np.testing.assert_allclose(scene.height_m, surface + cfg.renderer.track_offset_m)
+    assert renderer.ground_calls == []
+    assert FakeRenderer(64, 64).sample_ground_heights(track.lat, track.lon, "swisstopo") is None
+
+
+def test_side_points_lie_across_the_direction_of_travel() -> None:
+    track = make_track(n=123, dt=1.0, speed=5.0, heading_deg=90.0)  # 610 m east, a point every 5 m
+    lat, lon, along = _side_points(track.lat, track.lon)
+    rows = along.reshape(len(_SIDE_OFFSETS_M), -1)
+    assert np.all(rows == rows[0])
+    np.testing.assert_allclose(rows[0], [5.0, 150.0, 300.0, 450.0, 600.0], atol=0.01)  # every 150 m, from point 1
+    cum = _along_m(track)
+    st_lat, st_lon = np.interp(along, cum, track.lat), np.interp(along, cum, track.lon)
+    offsets = np.repeat(np.array(_SIDE_OFFSETS_M), rows.shape[1])
+    np.testing.assert_allclose(haversine_m(st_lat, st_lon, lat, lon), np.abs(offsets), atol=0.5)
+    assert np.array_equal(lat > st_lat, offsets < 0.0)  # negative offsets: left of an eastbound track, north
+
+
+def test_side_points_of_a_track_that_does_not_move() -> None:
+    track = make_track(n=5, speed=0.0)
+    assert all(a.size == 0 for a in _side_points(track.lat, track.lon))
+
+
+def test_local_percentile_follows_a_slow_drift_below_the_crowns() -> None:
+    along = np.arange(0.0, 3000.0, 10.0)
+    drift = 2.0 * np.sin(2.0 * np.pi * along / 3000.0)
+    values = drift + np.where((along // 50.0) % 2 == 0, 20.0, 0.0)  # tree crowns on every other 50 m
+    np.testing.assert_allclose(_local_percentile(along, values, along, 300.0, 10.0), drift, atol=1.0)
+
+
+def test_local_percentile_takes_points_beside_the_track_and_skips_nan() -> None:
+    along = np.arange(0.0, 1000.0, 10.0)
+    on_track = np.full(along.size, 22.0)  # all under trees
+    on_track[::7] = np.nan
+    side_at = np.repeat(np.arange(0.0, 1000.0, 150.0), 4)[::-1]  # any order
+    at = np.concatenate([along, side_at])
+    values = np.concatenate([on_track, np.zeros(side_at.size)])
+    np.testing.assert_allclose(_local_percentile(at, values, along, 300.0, 10.0), 0.0, atol=1e-9)
+    assert np.all(_local_percentile(along, np.full(along.size, np.nan), along, 300.0, 10.0) == 0.0)
+
+
+# ---------------------------------------------------------------- track_style.altitude "gps" (flights)
+def test_flight_heights_line_gps_altitude_up_with_the_ground_at_take_off_and_landing() -> None:
+    t = np.arange(0.0, 601.0)
+    ground = 800.0 + 0.1 * t
+    above = np.where((t > 60.0) & (t < 540.0), 1000.0 * np.sin(np.pi * (t - 60.0) / 480.0) ** 2, 0.0)
+    drift = 6.0 * t / 600.0  # the altimeter drifts 6 m during the flight
+    ele = ground - GEOID_M + above + drift
+    np.testing.assert_allclose(_flight_heights(ele, t, ground), ground + above, atol=0.15)
+
+
+def test_flight_heights_never_go_below_the_ground() -> None:
+    t = np.arange(0.0, 301.0)
+    ground = np.full(t.size, 500.0)
+    ele = 500.0 + np.where((t > 100.0) & (t < 200.0), -30.0, 0.0)  # a 30 m altimeter dip mid-flight
+    out = _flight_heights(ele, t, ground)
+    assert np.all(out >= ground)
+    np.testing.assert_allclose(out, ground)
+
+
+def test_flight_heights_of_a_short_track_use_one_offset() -> None:
+    t = np.arange(0.0, 11.0)
+    ground = np.full(t.size, 500.0)
+    out = _flight_heights(ground - 40.0 + t, t, ground)  # both 20 s windows hold the whole track: offset 35 m
+    np.testing.assert_allclose(out, np.fmax(ground + t - 5.0, ground), atol=1e-9)
+
+
+def test_flight_heights_need_gps_altitudes() -> None:
+    t = np.arange(0.0, 11.0)
+    assert _flight_heights(np.full(t.size, np.nan), t, np.zeros(t.size)) is None
+
+
+class FlatRenderer(FakeRenderer):
+    def sample_heights(self, lat, lon):  # noqa: ARG002
+        return np.full(np.shape(lat), 300.0)
+
+
+def test_build_scene_gps_altitude_flies_above_the_ground(tmp_path: Path) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    above = 200.0 * np.sin(np.pi * np.clip((track.t - 30.0) / 60.0, 0.0, 1.0)) ** 2  # on the ground first and last
+    track.ele[:] = 290.0 + above  # the GPS altitude reads 10 m low
+    prepared = _prepared_from_track(track)
+    cfg = _cfg(tmp_path, track_style={"altitude": "gps"})
+    scene = build_scene(prepared, FlatRenderer(640, 360), cfg)
+    np.testing.assert_allclose(scene.height_m, 300.0 + above + cfg.renderer.track_offset_m, atol=1e-6)
+    ground = build_scene(prepared, FlatRenderer(640, 360), _cfg(tmp_path))
+    np.testing.assert_allclose(ground.height_m, 300.0 + cfg.renderer.track_offset_m)
+
+
+def test_build_scene_gps_altitude_without_altitudes_follows_the_ground(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    track = make_track(n=121, dt=1.0, speed=5.0, heading_deg=90.0)
+    track.ele[:] = np.nan
+    cfg = _cfg(tmp_path, track_style={"altitude": "gps"})
+    with caplog.at_level(logging.WARNING, logger="gpxflyover.pipeline"):
+        scene = build_scene(_prepared_from_track(track), FlatRenderer(640, 360), cfg)
+    np.testing.assert_allclose(scene.height_m, 300.0 + cfg.renderer.track_offset_m)
+    assert "no altitudes" in caplog.text
+
+
+def test_render_with_gps_altitude_draws_the_marker_at_the_flight_heights(tmp_path: Path) -> None:
+    class SpecRenderer(CountingRenderer):
+        def __init__(self) -> None:
+            super().__init__(640, 360)
+            self.specs: dict[int, FrameRenderSpec] = {}
+
+        def render_frame(self, spec: FrameRenderSpec, out_path: Path) -> RenderStats:
+            self.specs[spec.index] = spec
+            return super().render_frame(spec, out_path)
+
+    cfg = _cfg(tmp_path, track_style={"altitude": "gps"})
+    renderer = SpecRenderer()
+    out = render(FIXTURE, tmp_path / "flight.mp4", cfg, renderer_factory=_factory(renderer))
+    assert out.is_file()
+    prepared = prepare(FIXTURE, cfg, fetch_labels=False)
+    track = prepared.track
+    flight = _flight_heights(track.ele, track.t, renderer.sample_heights(track.lat, track.lon))
+    assert flight is not None
+    expected = np.interp(prepared.timeline.track_time_s, track.t, flight + cfg.renderer.track_offset_m)
+    got = np.array([renderer.specs[i].marker_height_m for i in range(prepared.timeline.n_frames)])
+    np.testing.assert_allclose(got, expected, atol=1e-6)
+
+
+def test_camera_aims_at_the_athlete_height_when_given(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path, camera={"mode": "chase"})
+    prepared = prepare(FIXTURE, cfg)
+    renderer = FakeRenderer(640, 360)
+    on_ground = _camera_poses(None, prepared, renderer, cfg, 640, 360, "", False)
+    n = prepared.timeline.n_frames
+    flying = _camera_poses(None, prepared, renderer, cfg, 640, 360, "", False, None, np.full(n, 5000.0))
+    assert max(p.height_m for p in on_ground) < 5000.0 < min(p.height_m for p in flying)
 
 
 # ---------------------------------------------------------------- skipped photos are reported (WP-20d fix-up)

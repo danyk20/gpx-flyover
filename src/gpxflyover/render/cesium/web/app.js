@@ -7,6 +7,7 @@
   const SWISSTOPO_IMAGERY =
     "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg";
   const SWISSTOPO_RECTANGLE = [5.9, 45.8, 10.6, 47.9]; // tiles outside Switzerland return HTTP 400 (G0)
+  const SWISSTOPO_GROUND_LEVEL = 18; // swisstopo terrain samples for google3d; providers.SWISSTOPO_SAMPLE_LEVEL
   const SWISSTOPO_BASE_COLOR = "#3a4236";
   const TILESET_TIMEOUT_MS = 60000;
   const SAMPLE_TIMEOUT_MS = 120000;
@@ -37,6 +38,8 @@
     provider: null,
     cfg: null,
     terrain: null,
+    groundTerrains: {}, // bare-ground models by source ("swisstopo", "world"), created on first use
+    swisstopoCredited: false, // "© swisstopo" added to the screen credits for swisstopo ground heights
     track: { positions: [], segments: [] },
     remaining: null, // PrimitiveCollection with the remaining track
     travelled: null, // PrimitiveCollection with the travelled track
@@ -360,6 +363,50 @@
     return sampled.map(heightOrNull);
   }
 
+  // Bare-ground models for google3d, whose photo mesh holds tree crowns and roofs (03 §3). "swisstopo":
+  // swissALTI3D through swisstopo's terrain service (Switzerland, about mean sea level); "world": Cesium World
+  // Terrain through ion (ellipsoidal; null without an ion token). Each is created on first use; Python lines the
+  // heights up with the mesh.
+  async function groundTerrain(source) {
+    if (!state.groundTerrains[source]) {
+      if (source === "swisstopo") {
+        state.groundTerrains[source] = await withTimeout(
+          Cesium.CesiumTerrainProvider.fromUrl(SWISSTOPO_TERRAIN),
+          TILESET_TIMEOUT_MS,
+          "swisstopoTerrain",
+        );
+      } else if (source === "world") {
+        if (!state.cfg.ionToken) return null;
+        state.groundTerrains[source] = await withTimeout(
+          Cesium.createWorldTerrainAsync(),
+          TILESET_TIMEOUT_MS,
+          "worldTerrain",
+        );
+      } else {
+        throw new Error("unknown ground source " + source);
+      }
+    }
+    return state.groundTerrains[source];
+  }
+
+  async function sampleGroundHeights(points, source) {
+    requireViewer();
+    const terrain = await groundTerrain(source);
+    if (!terrain) return null;
+    const carts = points.map(([lon, lat]) => Cesium.Cartographic.fromDegrees(lon, lat));
+    const sampling =
+      source === "swisstopo"
+        ? Cesium.sampleTerrain(terrain, SWISSTOPO_GROUND_LEVEL, carts)
+        : Cesium.sampleTerrainMostDetailed(terrain, carts);
+    const heights = (await withTimeout(sampling, SAMPLE_TIMEOUT_MS, "sampleGroundHeights")).map(heightOrNull);
+    if (source === "swisstopo" && !state.swisstopoCredited && heights.some((h) => h !== null)) {
+      // the track's heights come from swisstopo data: credit it on screen as the swisstopo provider does
+      state.viewer.creditDisplay.addStaticCredit(new Cesium.Credit("\u00a9 swisstopo", true));
+      state.swisstopoCredited = true;
+    }
+    return heights;
+  }
+
   // ------------------------------------------------------------------ track scene
   function buildTrack(track) {
     const positions = [];
@@ -388,6 +435,19 @@
     });
   }
 
+  // Per-vertex colours at TRAVELLED_FAIL_ALPHA: hidden parts of a coloured line (under tree crowns, behind a ridge)
+  // keep their colours. Cesium's PolylineColorAppearance shader with the alpha scaled.
+  const FADED_COLOR_FS =
+    "in vec4 v_color;\n" +
+    "void main() {\n" +
+    "  vec4 color = czm_gammaCorrect(v_color);\n" +
+    "  out_FragColor = vec4(color.rgb, color.a * " + TRAVELLED_FAIL_ALPHA.toFixed(3) + ");\n" +
+    "}\n";
+
+  function fadedColorAppearance() {
+    return new Cesium.PolylineColorAppearance({ translucent: true, fragmentShaderSource: FADED_COLOR_FS });
+  }
+
   function makeLine(positions, width, color, failColor) {
     const geometry = new Cesium.PolylineGeometry({
       positions,
@@ -403,8 +463,8 @@
     });
   }
 
-  // Travelled line with one colour per vertex (WP-17 colour-by). Same vertex format for the depth-fail appearance.
-  function makeColorLine(positions, colors, width, failColor) {
+  // Travelled line with one colour per vertex (WP-17 colour-by), fainter where hidden. Same vertex format for both.
+  function makeColorLine(positions, colors, width) {
     const geometry = new Cesium.PolylineGeometry({
       positions,
       width,
@@ -416,7 +476,7 @@
     return new Cesium.Primitive({
       geometryInstances: new Cesium.GeometryInstance({ geometry }),
       appearance: new Cesium.PolylineColorAppearance(),
-      depthFailAppearance: solidAppearance(failColor),
+      depthFailAppearance: fadedColorAppearance(),
       asynchronous: false,
     });
   }
@@ -606,7 +666,7 @@
         }
       }
       if (positions.length < 2) continue;
-      if (colors) state.travelled.add(makeColorLine(positions, colors, width, failColor));
+      if (colors) state.travelled.add(makeColorLine(positions, colors, width));
       else state.travelled.add(makeLine(positions, width, accent, failColor));
     }
   }
@@ -784,6 +844,7 @@
   window.gpxfly = {
     init,
     sampleHeights,
+    sampleGroundHeights,
     loadScene,
     renderFrame,
     credits,

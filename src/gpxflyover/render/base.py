@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 
 from gpxflyover.models import FrameRenderSpec, RenderStats, SceneSpec
+
+GroundSource = Literal["swisstopo", "world"]  # bare-ground models of Renderer.sample_ground_heights
 
 
 class HeightSampler(Protocol):
@@ -42,6 +44,15 @@ class Renderer(ABC):
     @abstractmethod
     def sample_heights(self, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
         """See HeightSampler. Batches internally; may be called before load_scene()."""
+
+    def sample_ground_heights(self, lat: np.ndarray, lon: np.ndarray, source: GroundSource) -> np.ndarray | None:
+        """Heights (m) of a bare-ground terrain model, for a surface that holds tree crowns and roofs (google3d).
+
+        source "swisstopo": swissALTI3D (Switzerland, about mean sea level); "world": Cesium World Terrain
+        (ellipsoidal). In the model's own vertical frame, so the caller lines them up with sample_heights. None when
+        the renderer cannot sample the model, as this default answers: a terrain renderer's surface is bare ground.
+        """
+        return None
 
     @abstractmethod
     def load_scene(self, scene: SceneSpec) -> None:

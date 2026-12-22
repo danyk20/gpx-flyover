@@ -250,5 +250,6 @@ Inside a wave no two WPs own the same file, so agents work in one checkout witho
 ## 11. Later (not in v1)
 
 Intro/outro title and summary cards (the timeline supports phases), 4K preset, background music (`-i audio -shortest`
-in the encoder), multiple tracks (SceneSpec → list), air tracks (absolute heights + EGM2008 geoid via pyproj),
-offline PyVista renderer behind the same `Renderer` interface, FIT/TCX input, a small local web UI.
+in the encoder), multiple tracks (SceneSpec → list), offline PyVista renderer behind the same `Renderer` interface,
+FIT/TCX input, a small local web UI. Air tracks (paragliding) came after v1 as `track_style.altitude: gps`: the GPS
+altitude lined up with the ground at take-off and landing, which needs no geoid model.

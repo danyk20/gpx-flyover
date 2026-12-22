@@ -489,7 +489,7 @@ def _fmt(pair: tuple[str, str]) -> str:
 def _info_rows(gpx: Path, photos: Path | None) -> list[tuple[str, str]]:
     cfg = load_config()
     raw = read_gpx(gpx)
-    track = clean_track(raw)
+    track = clean_track(raw, flight=cfg.track_style.altitude == "gps")
     metrics = compute_metrics(track, cfg.metrics)
     summary = metrics.summary
     units = cfg.hud.units

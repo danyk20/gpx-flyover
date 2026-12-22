@@ -161,3 +161,35 @@ def test_demo_track(demo_gpx: Path) -> None:
     assert len(track) == 1198
     assert track.has_time
     assert set(track.sensors) == {"hr", "cad"}
+
+
+def _climb_points(rate_mps: float) -> RawTrack:
+    """40 s at 1 point per second; from point 10 the elevation climbs rate_mps for 5 s, then stays."""
+    return RawTrack(
+        points=[
+            RawPoint(
+                lat=46.0 + i * 1e-4,
+                lon=7.0,
+                ele=1000.0 + rate_mps * min(max(i - 10, 0), 5),
+                time=START + timedelta(seconds=i),
+            )
+            for i in range(40)
+        ]
+    )
+
+
+def test_fast_climbs_are_sensor_errors_on_foot_but_not_in_flight() -> None:
+    raw = _climb_points(30.0)  # a thermal or a spiral dive: 30 m/s
+    raw_ele = np.array([p.ele for p in raw.points])
+    on_foot = clean_track(raw)
+    assert not np.allclose(on_foot.ele, raw_ele)  # above 10 m/s: replaced by an interpolation
+    np.testing.assert_allclose(clean_track(raw, flight=True).ele, raw_ele)
+
+
+def test_flight_still_fills_elevation_spikes() -> None:
+    points = []
+    for i in range(20):
+        ele = 9000.0 if i == 10 else 500.0 + i
+        points.append(RawPoint(lat=46.0 + i * 1e-4, lon=7.0, ele=ele, time=START + timedelta(seconds=i)))
+    track = clean_track(RawTrack(points=points), flight=True)
+    assert track.ele.max() < 600.0

@@ -99,3 +99,10 @@ def test_encoding_defaults() -> None:
 def test_encoding_values_are_checked(values: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         VideoConfig.model_validate(values)
+
+
+def test_track_altitude_defaults_to_the_ground() -> None:
+    assert AppConfig().track_style.altitude == "ground"
+    assert load_config(overrides={"track_style": {"altitude": "gps"}}).track_style.altitude == "gps"
+    with pytest.raises(ValidationError):
+        load_config(overrides={"track_style": {"altitude": "barometer"}})

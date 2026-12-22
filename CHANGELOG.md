@@ -45,6 +45,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `hardware` and `software` force one. `doctor` lists the encoders of each codec.
 - `video.bitrate_mbps` sets an average bitrate; `video.vt_quality` sets VideoToolbox's constant quality.
 - The render summary, `compose` and the run manifest name the encoder used.
+- `track_style.altitude: gps` for flights (paragliding, hang gliding, balloons): the track follows the GPS altitude,
+  lined up with the ground at take-off and landing, and never goes below the ground. The camera aims at the pilot,
+  and climbs and sinks of up to 60 m/s are kept instead of being treated as GPS errors.
 
 - Project scaffold managed with uv: package `gpxflyover`, contracts, stubs for every module, synthetic GPX fixtures,
   shared test helpers and a contract-snapshot test (WP-00).
@@ -74,13 +77,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   encoder's tuned value. Old configs and run directories still load: the old defaults (`libx264` at CRF 18) become
   the new defaults, so `compose` re-encodes an older run on the hardware encoder; `libx264` at another CRF stays a
   software encode at that CRF, and `h264_videotoolbox` stays a hardware encode.
+- Runs from earlier versions render their frames again: the new `track_style.altitude` setting is part of the run's
+  scene hash.
 ### Fixed
 
 - Place labels are stored with each run (`labels.json`). A resumed render reuses them without asking Overpass, so
   an Overpass outage can no longer change frames already rendered, and a render made during an outage gets its
   labels (all frames again) once Overpass answers.
-- `google3d`: the track no longer zigzags over forests. Heights sampled on the Photorealistic 3D Tiles surface jump
-  between tree crowns and gaps in the canopy; they are now smoothed along the track before it is drawn.
+- `google3d`: the track runs on the ground under trees and roofs. It used to follow the Photorealistic 3D Tiles
+  surface, smoothed over the tree crowns, which put it a median 20 m above a forest floor, as if flying. The ground
+  now comes from swisstopo's terrain inside Switzerland (credited on screen) and from Cesium World Terrain elsewhere,
+  lined up with the 3D tiles where they show open ground. Without either, the track follows the smoothed tree crowns
+  as before, with a warning.
+- Parts of the travelled track hidden by trees, roofs or ridges keep their colours, faded, instead of turning one
+  flat colour.
 - Two renders at the same time no longer fail on the shared browser profile: the second one uses a fresh profile
   and downloads its tiles again.
 - Error messages no longer end with Playwright's long call log (`-v` still shows everything).

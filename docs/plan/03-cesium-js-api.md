@@ -79,11 +79,20 @@ build lacks the internals it needs (Python then warns), and `null` for the other
 ```
 `scale` = min(width, height) / 1080 (multiply pixel sizes by it). `terrainSampleLevel` is null except for
 `swisstopo`, where it is **18** (G0: `layer.json` maxzoom; level 17 agrees within 0.1 m). `ionToken` is sent for
-`cesium`, and for `google3d` when `renderer.google_tiles_via == "ion"`; `googleKey` only when it is `"key"`.
+`cesium`, and for `google3d` when `renderer.google_tiles_via == "ion"`; `googleKey` only when it is `"key"`. With
+`"key"`, `ionToken` is sent too when `CESIUM_ION_TOKEN` is set, only for `sampleGroundHeights(…, "world")`; the
+tiles always load with the key.
 Throws on failure (Python wraps it in `ProviderError`).
 
 ### `sampleHeights(points) → Promise<(number|null)[]>`
 `points` = `[[lon, lat], …]`. Same length and order as the input; `null` where sampling failed.
+
+### `sampleGroundHeights(points, source) → Promise<(number|null)[] | null>`
+Heights of a bare-ground model, which google3d's photo mesh is not (it holds tree crowns and roofs). `source`
+`"swisstopo"`: swisstopo's terrain at level 18 (about mean sea level); `"world"`: Cesium World Terrain, most detailed
+(ellipsoidal). Each model is created on first use and kept; Python lines its heights up with the mesh. Answers `null`
+for `"world"` without an ion token. The first swisstopo answer adds a static on-screen credit "© swisstopo" (the
+credits shown change at the next rendered frame).
 
 ### `loadScene(scene) → Promise<{ok, vertices}>`
 ```json
@@ -205,8 +214,8 @@ Python then screenshots immediately; nothing re-renders in between because the d
 ### Features (WP-17)
 * **Coloured travelled track:** when `track.colors` is set, the travelled primitive uses
   `PolylineGeometry({…, colors, colorsPerVertex: true, vertexFormat: Cesium.PolylineColorAppearance.VERTEX_FORMAT})`
-  with `PolylineColorAppearance`. If combining it with a depth-fail appearance errors (vertex-format mismatch), drop
-  depth-fail on the travelled line only; the marker is always visible anyway.
+  with `PolylineColorAppearance`. Its `depthFailAppearance` is a `PolylineColorAppearance` whose fragment shader
+  halves the alpha (`FADED_COLOR_FS`), so the parts hidden under trees and roofs keep their colours, faded.
 * **Sun and shadows (G3):** `lighting.enable` false → `viewer.shadows = false`, `globe.enableLighting = false`.
   Otherwise the atmosphere is lit by the sun (`scene.atmosphere.dynamicLighting =
   Cesium.DynamicAtmosphereLightingType.SUNLIGHT`; G0: exists in 1.148.1) and, with a globe:

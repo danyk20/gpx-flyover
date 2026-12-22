@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 from gpxflyover.config import LightingConfig, RendererConfig, TrackStyleConfig
@@ -13,8 +14,9 @@ from gpxflyover.render.cesium.providers import (
     ProviderError,
     build_init_config,
     check_coverage,
+    swisstopo_covers,
 )
-from gpxflyover.render.cesium.renderer import _redact
+from gpxflyover.render.cesium.renderer import CesiumRenderer, _redact
 
 ION_ENV = {"CESIUM_ION_TOKEN": "ion-test-token"}
 GOOGLE_ENV = {"GOOGLE_MAPS_API_KEY": "google-test-key"}
@@ -64,6 +66,19 @@ def test_swisstopo_rejects_bbox_crossing_the_border() -> None:
         check_coverage("swisstopo", (south, west, north + 0.5, east))
 
 
+def test_swisstopo_covers_only_bboxes_inside_switzerland() -> None:
+    south, west, north, east = SWISS_BBOX
+    assert swisstopo_covers(ZURICH_BBOX)
+    assert not swisstopo_covers(PARIS_BBOX)
+    assert not swisstopo_covers((south, west, north + 0.5, east))
+
+
+def test_ground_heights_reject_an_unknown_source(tmp_path) -> None:
+    renderer = CesiumRenderer(_config("google3d"), LightingConfig(), TrackStyleConfig(), 64, 64, tmp_path)
+    with pytest.raises(ValueError, match="ground source"):
+        renderer.sample_ground_heights(np.array([47.37]), np.array([8.45]), "bing")  # type: ignore[arg-type]
+
+
 def test_cesium_and_google_accept_everything() -> None:
     check_coverage("cesium", PARIS_BBOX)
     check_coverage("google3d", PARIS_BBOX)
@@ -110,8 +125,14 @@ def test_google3d_via_ion_requires_ion_token() -> None:
         _init("google3d", env=GOOGLE_ENV, google_tiles_via="ion")
 
 
-def test_google3d_via_key_sends_key_and_no_ion_token() -> None:
+def test_google3d_via_key_sends_key_and_the_optional_ion_token() -> None:
     cfg = _init("google3d", env=BOTH_ENV, google_tiles_via="key")
+    assert cfg["googleKey"] == "google-test-key"
+    assert cfg["ionToken"] == "ion-test-token"  # only for Cesium World Terrain ground heights
+
+
+def test_google3d_via_key_works_without_ion_token() -> None:
+    cfg = _init("google3d", env=GOOGLE_ENV, google_tiles_via="key")
     assert cfg["googleKey"] == "google-test-key"
     assert cfg["ionToken"] is None
 

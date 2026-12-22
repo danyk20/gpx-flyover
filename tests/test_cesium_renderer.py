@@ -103,6 +103,32 @@ def _check_credits(provider: str, lines: list[str]) -> None:
         assert any("Google" not in line and line not in IGNORED_CREDITS for line in lines), lines
 
 
+@pytest.mark.cesium
+def test_ground_heights_from_swisstopo_and_world_terrain(tmp_path: Path) -> None:
+    renderer = _renderer("cesium", tmp_path)  # sends the ion token: both ground models answer
+    track = make_track(n=61, dt=10.0, speed=3.0, lat0=LAT0, lon0=LON0)
+    with renderer:
+        swiss = renderer.sample_ground_heights(track.lat, track.lon, "swisstopo")
+        world = renderer.sample_ground_heights(track.lat, track.lon, "world")
+        assert swiss is not None and world is not None
+        assert np.all(np.isfinite(swiss)) and np.all(np.isfinite(world))
+        assert np.all((swiss >= 350) & (swiss <= 800)), swiss
+        # swisstopo heights are about sea level, World Terrain's ellipsoidal: about 47 m apart near Zurich
+        assert 30.0 < float(np.median(world - swiss)) < 70.0
+        surface = renderer.sample_heights(track.lat, track.lon)
+        renderer.load_scene(_scene(track, surface))
+        renderer.render_frame(_frame(track, surface, point_index=30), tmp_path / "ground.jpg")  # credits update
+        assert any("\u00a9 swisstopo" in line for line in renderer.attribution())
+
+
+@pytest.mark.cesium
+def test_world_ground_heights_need_the_ion_token(tmp_path: Path) -> None:
+    renderer = _renderer("swisstopo", tmp_path)  # swisstopo sends no ion token
+    track = make_track(n=5, dt=10.0, speed=3.0, lat0=LAT0, lon0=LON0)
+    with renderer:
+        assert renderer.sample_ground_heights(track.lat, track.lon, "world") is None
+
+
 def _resize_viewport(renderer: CesiumRenderer, width: int, height: int) -> None:
     """Test-only: grow the page viewport so one credits frame is captured at 1920x1080 in the same session."""
     renderer._require_page().set_viewport_size({"width": width, "height": height})

@@ -98,7 +98,7 @@ class RendererConfig(_Base):
     quality: Literal["draft", "standard", "high"] = "standard"
     tile_timeout_s: float = Field(30.0, gt=0.0)
     stable_iterations: int = Field(3, ge=1)
-    track_offset_m: float = Field(3.0, ge=0.0)  # track line height above the sampled surface
+    track_offset_m: float = Field(3.0, ge=0.0)  # track line height above the ground (google3d: the bare ground)
     persistent_cache: bool = True  # browser HTTP cache across runs; forced off for google3d
 
 
@@ -148,6 +148,9 @@ class TrackStyleConfig(_Base):
     color_by: Literal["solid", "speed", "hr", "grade", "elevation"] = "speed"
     width_px: float = Field(6.0, gt=0.0)  # at 1080 px short side
     show_remaining: bool = True
+    # "ground": the line and the marker follow the ground (google3d: under tree crowns and roofs).
+    # "gps": they follow the GPX altitude, lined up with the ground at the start and the end (paragliding etc.).
+    altitude: Literal["ground", "gps"] = "ground"
 
 
 class LabelsConfig(_Base):

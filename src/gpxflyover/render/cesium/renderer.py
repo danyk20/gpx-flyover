@@ -24,7 +24,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_
 from gpxflyover.config import LightingConfig, RendererConfig, TrackStyleConfig
 from gpxflyover.enrich.photos import load_photo_image
 from gpxflyover.models import FrameRenderSpec, RenderStats, SceneSpec
-from gpxflyover.render.base import Renderer
+from gpxflyover.render.base import GroundSource, Renderer
 from gpxflyover.render.cesium.providers import ProviderError, build_init_config
 from gpxflyover.render.cesium.server import StaticServer
 
@@ -461,6 +461,27 @@ class CesiumRenderer(Renderer):
     # ------------------------------------------------------------------ rendering API
     def sample_heights(self, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
         """Surface heights (m, renderer frame) at 1-D lat/lon arrays in degrees; NaN filled from neighbours."""
+        batch = SAMPLE_BATCH_GOOGLE if self.renderer_config.provider == "google3d" else SAMPLE_BATCH
+        heights = self._sample("sampleHeights", lat, lon, batch)
+        if heights is None:
+            raise ProviderError("sampleHeights returned no heights")
+        return _fill_from_neighbours(heights) if heights.size else heights
+
+    def sample_ground_heights(self, lat: np.ndarray, lon: np.ndarray, source: GroundSource) -> np.ndarray | None:
+        """Heights (m) of a bare-ground model in its own vertical frame, NaN filled from neighbours; None when the
+        model is not available ("world" needs CESIUM_ION_TOKEN) or no sample succeeds. See Renderer."""
+        if source not in ("swisstopo", "world"):
+            raise ValueError(f"unknown ground source {source!r}")
+        heights = self._sample("sampleGroundHeights", lat, lon, SAMPLE_BATCH, source)
+        if heights is None or not heights.size:
+            return heights
+        if not np.isfinite(heights).any():
+            return None
+        return _fill_from_neighbours(heights)
+
+    def _sample(self, function: str, lat: np.ndarray, lon: np.ndarray, batch: int, *args: str) -> np.ndarray | None:
+        """Raw heights from window.gpxfly[function](points, *args) in batches: NaN where a sample failed, None if
+        the function answered null."""
         page = self._require_page()
         lat_arr = np.asarray(lat, dtype=np.float64)
         lon_arr = np.asarray(lon, dtype=np.float64)
@@ -469,18 +490,17 @@ class CesiumRenderer(Renderer):
         if not (np.all(np.isfinite(lat_arr)) and np.all(np.isfinite(lon_arr))):
             raise ValueError("lat and lon must be finite")
         n = lat_arr.size
-        if n == 0:
-            return np.zeros(0, dtype=np.float64)
-        batch = SAMPLE_BATCH_GOOGLE if self.renderer_config.provider == "google3d" else SAMPLE_BATCH
         heights = np.full(n, np.nan, dtype=np.float64)
         for start in range(0, n, batch):
             stop = min(start + batch, n)
             pts = np.stack([lon_arr[start:stop], lat_arr[start:stop]], axis=1).tolist()
-            values = page.evaluate("pts => window.gpxfly.sampleHeights(pts)", pts)
+            values = page.evaluate(f"([pts, args]) => window.gpxfly.{function}(pts, ...args)", [pts, list(args)])
+            if values is None:
+                return None
             if len(values) != stop - start:
-                raise ProviderError(f"sampleHeights returned {len(values)} values for {stop - start} points")
+                raise ProviderError(f"{function} returned {len(values)} values for {stop - start} points")
             heights[start:stop] = [np.nan if v is None else float(v) for v in values]
-        return _fill_from_neighbours(heights)
+        return heights
 
     def load_scene(self, scene: SceneSpec) -> None:
         """Upload the track, place labels and photo pins (WP-17). Call after open(); a 2nd call replaces it."""

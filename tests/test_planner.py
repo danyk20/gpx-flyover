@@ -148,3 +148,18 @@ def test_plan_camera_rejects_invalid_shot_coverage(flat_sampler, shots) -> None:
     frames = _frames()
     with pytest.raises(ValueError):
         plan_camera(frames, CameraConfig(avoid_occlusion=False), flat_sampler, 1920, 1080, shots=shots)
+
+
+def test_plan_camera_aims_at_given_target_heights(flat_sampler) -> None:
+    frames = _frames()
+    cfg = CameraConfig(mode="chase", avoid_occlusion=False)
+    on_ground = plan_camera(frames, cfg, flat_sampler, 1920, 1080)
+    flying = plan_camera(frames, cfg, flat_sampler, 1920, 1080, target_heights=np.full(len(frames), 1500.0))
+    lift = np.array([a.height_m - g.height_m for a, g in zip(flying, on_ground, strict=True)])
+    np.testing.assert_allclose(lift, 1500.0 - (500.0 + 2.0), atol=1e-6)  # surface 500 m + 2 m before
+    np.testing.assert_allclose([p.pitch_deg for p in flying], [p.pitch_deg for p in on_ground], atol=1e-3)
+
+
+def test_plan_camera_rejects_target_heights_of_another_length(flat_sampler) -> None:
+    with pytest.raises(ValueError, match="target_heights"):
+        plan_camera(_frames(), CameraConfig(mode="chase"), flat_sampler, 1920, 1080, target_heights=np.zeros(3))

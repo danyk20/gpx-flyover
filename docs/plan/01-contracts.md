@@ -331,7 +331,7 @@ class RendererConfig(_Base):
     quality: Literal["draft", "standard", "high"] = "standard"
     tile_timeout_s: float = Field(30.0, gt=0.0)
     stable_iterations: int = Field(3, ge=1)
-    track_offset_m: float = Field(3.0, ge=0.0)  # track line height above the sampled surface
+    track_offset_m: float = Field(3.0, ge=0.0)  # track line height above the ground (google3d: the bare ground)
     persistent_cache: bool = True  # browser HTTP cache across runs; forced off for google3d
 
 
@@ -381,6 +381,9 @@ class TrackStyleConfig(_Base):
     color_by: Literal["solid", "speed", "hr", "grade", "elevation"] = "speed"
     width_px: float = Field(6.0, gt=0.0)  # at 1080 px short side
     show_remaining: bool = True
+    # "ground": the line and the marker follow the ground (google3d: under tree crowns and roofs).
+    # "gps": they follow the GPX altitude, lined up with the ground at the start and the end (paragliding etc.).
+    altitude: Literal["ground", "gps"] = "ground"
 
 
 class LabelsConfig(_Base):
@@ -497,7 +500,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 
@@ -509,6 +512,9 @@ class HeightSampler(Protocol):
         """Surface heights in m (renderer height frame) for 1-D lat/lon arrays in degrees.
         Same shape as the input; never NaN (failed samples are filled from neighbours)."""
         ...
+
+
+GroundSource = Literal["swisstopo", "world"]  # bare-ground models of Renderer.sample_ground_heights
 
 
 class Renderer(ABC):
@@ -535,6 +541,15 @@ class Renderer(ABC):
     @abstractmethod
     def sample_heights(self, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
         """See HeightSampler. Batches internally; may be called before load_scene()."""
+
+    def sample_ground_heights(self, lat: np.ndarray, lon: np.ndarray, source: GroundSource) -> np.ndarray | None:
+        """Heights (m) of a bare-ground terrain model, for a surface that holds tree crowns and roofs (google3d).
+
+        source "swisstopo": swissALTI3D (Switzerland, about mean sea level); "world": Cesium World Terrain
+        (ellipsoidal). In the model's own vertical frame, so the caller lines them up with sample_heights. None when
+        the renderer cannot sample the model, as this default answers: a terrain renderer's surface is bare ground.
+        """
+        return None
 
     @abstractmethod
     def load_scene(self, scene: SceneSpec) -> None:

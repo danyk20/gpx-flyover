@@ -197,10 +197,13 @@ def plan_camera(
     width: int,
     height: int,
     shots: list[Shot] | None = None,
+    target_heights: np.ndarray | None = None,
 ) -> list[CameraPose]:
     """Per-frame camera poses: shots -> blended rigs -> positions -> clearance -> occlusion -> look angles.
 
     sampler: surface heights in the renderer frame (m). width / height in px (aspect ratio only).
+    target_heights: the athlete's height per frame (renderer frame, m) when it is above the surface (flights),
+    smoothed like the positions; None aims at the sampled surface + 2 m.
     Raises ValueError for empty frames, invalid shot coverage or non-increasing frame times.
     """
     n_frames = len(frames)
@@ -210,11 +213,17 @@ def plan_camera(
     raw_lat = np.array([fr.lat for fr in frames], dtype=np.float64)
     raw_lon = np.array([fr.lon for fr in frames], dtype=np.float64)
 
-    # Target: smoothed athlete position, its heading and surface height (+ 2 m).
+    # Target: smoothed athlete position, its heading, and the surface height + 2 m (or the athlete's, flying).
     x_s, y_s, lat0, lon0 = _smoothed_xy(raw_lat, raw_lon, fps, cfg)
     tgt_lat, tgt_lon = _from_local(x_s, y_s, lat0, lon0)
     heading = path_heading(raw_lat, raw_lon, fps, cfg)
-    target_h = _sampled_heights(tgt_lat, tgt_lon, sampler, max(1, fps // 6)) + _SURFACE_OFFSET_M
+    if target_heights is None:
+        target_h = _sampled_heights(tgt_lat, tgt_lon, sampler, max(1, fps // 6)) + _SURFACE_OFFSET_M
+    else:
+        heights = np.asarray(target_heights, dtype=np.float64)
+        if heights.shape != (n_frames,):
+            raise ValueError(f"target_heights must have one value per frame ({n_frames}), got shape {heights.shape}")
+        target_h = gaussian_smooth(heights, cfg.position_smoothing_s * fps)
 
     extent_m, centre_lat, centre_lon = _target_extent_m(raw_lat, raw_lon)
     range_m = cfg.range_m if cfg.range_m is not None else auto_range_m(extent_m)

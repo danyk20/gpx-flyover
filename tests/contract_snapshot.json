@@ -17,7 +17,7 @@
     "functions": {
       "enforce_clearance": "(cam_lat: 'np.ndarray', cam_lon: 'np.ndarray', cam_h: 'np.ndarray', sampler: 'HeightSampler', min_clearance_m: 'float', fps: 'int', stride: 'int' = 1) -> 'np.ndarray'",
       "path_heading": "(lat: 'np.ndarray', lon: 'np.ndarray', fps: 'int', cfg: 'CameraConfig', moving: 'np.ndarray | None' = None) -> 'np.ndarray'",
-      "plan_camera": "(frames: 'list[FrameState]', cfg: 'CameraConfig', sampler: 'HeightSampler', width: 'int', height: 'int', shots: 'list[Shot] | None' = None) -> 'list[CameraPose]'"
+      "plan_camera": "(frames: 'list[FrameState]', cfg: 'CameraConfig', sampler: 'HeightSampler', width: 'int', height: 'int', shots: 'list[Shot] | None' = None, target_heights: 'np.ndarray | None' = None) -> 'list[CameraPose]'"
     }
   },
   "gpxflyover.camera.rig": {
@@ -178,6 +178,7 @@
       },
       "TrackStyleConfig": {
         "fields": {
+          "altitude": "typing.Literal['ground', 'gps']",
           "color_by": "typing.Literal['solid', 'speed', 'hr', 'grade', 'elevation']",
           "show_remaining": "<class 'bool'>",
           "width_px": "<class 'float'>"
@@ -814,7 +815,7 @@
     },
     "functions": {
       "activity_key": "(activity_type: 'str | None') -> 'str'",
-      "clean_track": "(raw: 'RawTrack', max_points: 'int' = 20000) -> 'Track'"
+      "clean_track": "(raw: 'RawTrack', max_points: 'int' = 20000, flight: 'bool' = False) -> 'Track'"
     }
   },
   "gpxflyover.processing.metrics": {
@@ -837,9 +838,13 @@
           "load_scene": "(self, scene: 'SceneSpec') -> 'None'",
           "open": "(self) -> 'None'",
           "render_frame": "(self, spec: 'FrameRenderSpec', out_path: 'Path') -> 'RenderStats'",
+          "sample_ground_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray', source: 'GroundSource') -> 'np.ndarray | None'",
           "sample_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'"
         }
       }
+    },
+    "constants": {
+      "GroundSource": "_LiteralGenericAlias"
     }
   },
   "gpxflyover.render.cesium.providers": {
@@ -857,7 +862,8 @@
     },
     "functions": {
       "build_init_config": "(renderer: 'RendererConfig', lighting: 'LightingConfig', track_style: 'TrackStyleConfig', width: 'int', height: 'int', env: 'Mapping[str, str] | None' = None) -> 'dict[str, Any]'",
-      "check_coverage": "(provider: 'str', bbox: 'tuple[float, float, float, float]') -> 'None'"
+      "check_coverage": "(provider: 'str', bbox: 'tuple[float, float, float, float]') -> 'None'",
+      "swisstopo_covers": "(bbox: 'tuple[float, float, float, float]') -> 'bool'"
     }
   },
   "gpxflyover.render.cesium.renderer": {
@@ -870,6 +876,7 @@
           "load_scene": "(self, scene: 'SceneSpec') -> 'None'",
           "open": "(self) -> 'None'",
           "render_frame": "(self, spec: 'FrameRenderSpec', out_path: 'Path') -> 'RenderStats'",
+          "sample_ground_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray', source: 'GroundSource') -> 'np.ndarray | None'",
           "sample_heights": "(self, lat: 'np.ndarray', lon: 'np.ndarray') -> 'np.ndarray'",
           "webgl_info": "(self) -> 'dict[str, str]'"
         }

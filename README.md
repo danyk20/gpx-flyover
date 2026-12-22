@@ -57,7 +57,8 @@ GPX ─► parse & clean ─► metrics ─► timeline ─► per-frame state �
 
 Python does all the logic: parsing, metrics, camera, overlay and encoding. The browser only draws the 3D scene it is
 given. Everything placed in 3D takes its height from the map provider's own terrain, so the track never floats or
-sinks.
+sinks. Google's 3D tiles also hold trees and buildings, so there the track takes its height from a bare-ground terrain
+model (see [Track height](#track-height)).
 
 ## Requirements
 
@@ -128,6 +129,25 @@ Choose the provider by area:
 - `cesium`: anywhere in the world.
 - `google3d`: cities, with 3D buildings and trees. It uses the quota.
 
+### Track height
+
+The line and the marker follow the ground, 3 m above it (`renderer.track_offset_m`). With `google3d`, the 3D tiles
+include trees and buildings, so the line takes the bare ground from a terrain model instead. Inside Switzerland that is
+swisstopo's terrain, credited on screen. Elsewhere it is Cesium World Terrain, which needs `CESIUM_ION_TOKEN` even
+with `renderer.google_tiles_via: key`. Where the line runs under trees or roofs, it shows through them faintly, in its
+colours. Without a terrain model the line runs over the treetops and roofs, and the render logs a warning.
+
+For a flight (paragliding, hang gliding, a balloon), follow the GPS altitude instead:
+
+```bash
+uv run gpxflyover render my-flight.gpx --set track_style.altitude=gps
+```
+
+The track has to start and end on the ground. gpxflyover lines the GPS altitude up with the ground at take-off and
+landing, which also removes the altimeter's drift. The line never goes below the ground, and the camera aims at the
+pilot rather than at the ground below. Climbs and sinks of up to 60 m/s count as real, not as GPS errors (10 m/s on
+foot or by bike).
+
 ### Formats and presets
 
 | Preset | Output | Typical use |
@@ -184,7 +204,7 @@ The most useful keys of each section, with their defaults:
 | `timeline` | `pacing` (`time`), `compress_pauses` (true), `pause_factor` (0.02) |
 | `metrics` | `speed_window_s` (15.0), `elevation_window_s` (21.0), `gain_threshold_m` (3.0), `grade_window_m` (40.0), `moving_speed_kmh` (1.0), `min_pause_s` (20.0) |
 | `lighting` | `mode` (`real`), `fixed_local_time` (`11:00`), `shadows` (true), `terrain_shading` (false), `timezone` (`auto`) |
-| `track_style` | `color_by` (`speed`), `width_px` (6.0), `show_remaining` (true) |
+| `track_style` | `color_by` (`speed`), `width_px` (6.0), `show_remaining` (true), `altitude` (`ground`) |
 | `labels` | `enabled` (true), `kinds` (`peak`, `city`, `town`, `village`, `water`), `max_labels` (20), `max_distance_m` (2500.0), `overpass_url` (`https://overpass-api.de/api/interpreter`) |
 | `photos` | `folder` (null), `max_distance_m` (150.0), `time_offset_s` (0.0), `hold_s` (2.0), `display_s` (3.5), `max_photos` (15), `min_gap_s` (6.0) |
 | `hud` | `enabled` (true), `units` (`metric`), `speed_mode` (`auto`), `stats` (pace, hr, altitude, distance, elapsed, gain, grade, cadence), `hr_max` (null), `title` (null), `subtitle` (null), `show_minimap` (true), `show_elevation` (true) |
@@ -367,7 +387,7 @@ src/gpxflyover/
 ## Roadmap
 
 v1 covers everything above. Planned later: intro and outro cards, 4K, background music, several tracks in one video,
-paragliding and flight tracks, an offline renderer, and FIT/TCX input. See [PLAN.md §11](PLAN.md#11-later-not-in-v1).
+an offline renderer, and FIT/TCX input. See [PLAN.md §11](PLAN.md#11-later-not-in-v1).
 
 ## Data, attribution and privacy
 

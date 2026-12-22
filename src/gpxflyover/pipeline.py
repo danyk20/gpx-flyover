@@ -33,7 +33,7 @@ from gpxflyover.enrich.osm_labels import fetch_osm_labels, select_labels
 from gpxflyover.enrich.photos import find_photos, make_holds, match_photos, read_photo_meta, thin_photos
 from gpxflyover.enrich.timezone import resolve_timezone
 from gpxflyover.frames import build_frame_states
-from gpxflyover.geo import bbox, haversine_m
+from gpxflyover.geo import bbox, cumulative_distance_m, destination_point, haversine_m, initial_bearing_deg
 from gpxflyover.hud.compositor import HudCompositor, build_hud_context, compose_frames
 from gpxflyover.hud.layouts import layout_for
 from gpxflyover.hud.theme import track_colors
@@ -54,7 +54,7 @@ from gpxflyover.models import (
 )
 from gpxflyover.processing.clean import clean_track
 from gpxflyover.processing.metrics import compute_metrics
-from gpxflyover.render.base import Renderer
+from gpxflyover.render.base import GroundSource, Renderer
 from gpxflyover.render.fake import FakeRenderer
 from gpxflyover.timeline import build_timeline
 from gpxflyover.video.encoder import (
@@ -88,6 +88,14 @@ _MAX_WORKERS = 4
 _CANOPY_WINDOW_M = 30.0  # closing window: fills tree-canopy gaps narrower than this (google3d heights)
 _CANOPY_SIGMA_M = 6.0  # gaussian smoothing of the closed profile (google3d heights)
 _CANOPY_GRID_M = 0.25  # resampling step along the track; a 1 m grid undershoots sample peaks by up to ~1.3 m
+_GROUND_TOLERANCE_M = 1.0  # google3d: the line follows the photo mesh where it is at most this far above the ground
+_SWISS_GROUND_PERCENTILE = 5.0  # of mesh - swisstopo terrain on and beside the track: open ground
+_WORLD_GROUND_PERCENTILE = 10.0  # of mesh - Cesium World Terrain within _WORLD_GROUND_WINDOW_M along the track
+_WORLD_GROUND_WINDOW_M = 300.0  # World Terrain's error changes within a few hundred metres
+_LOCAL_GRID_PER_WINDOW = 30  # grid steps per window of the local percentile
+_SIDE_STEP_M = 150.0  # points beside the track for the ground offset: one row every this many metres
+_SIDE_OFFSETS_M = (-150.0, -60.0, 60.0, 150.0)  # left (-) and right (+) of the direction of travel
+_GROUND_CONTACT_S = 20.0  # track_style.altitude "gps": the first and last seconds are taken to be on the ground
 
 _ProgressFn = Callable[[str, int, int], None] | None
 
@@ -119,7 +127,7 @@ def _progress(on_progress: _ProgressFn, stage: str, done: int, total: int) -> No
 def prepare(gpx_path: Path, cfg: AppConfig, *, fetch_labels: bool = True) -> Prepared:
     """Read, clean and measure the track; place photos and labels; build the timeline and per-frame states."""
     raw = read_gpx(Path(gpx_path))
-    track = clean_track(raw)
+    track = clean_track(raw, flight=cfg.track_style.altitude == "gps")
     metrics = compute_metrics(track, cfg.metrics)
     tz = resolve_timezone(cfg.lighting.timezone, float(track.lat[0]), float(track.lon[0]))
 
@@ -250,20 +258,161 @@ def _canopy_smoothed(heights: np.ndarray, lat: np.ndarray, lon: np.ndarray, segm
     return out
 
 
-def build_scene(prepared: Prepared, renderer: Renderer, cfg: AppConfig) -> SceneSpec:
-    """Scene payload; heights come only from renderer.sample_heights (renderer height frame).
+def _side_points(lat: np.ndarray, lon: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Points beside the track, _SIDE_OFFSETS_M across the direction of travel every _SIDE_STEP_M along it: open
+    ground near a track that runs under trees, for lining a ground model up with the photo mesh.
 
-    For google3d the sampled surface (which includes tree crowns and buildings) is canopy-smoothed first.
+    Returns (lat, lon, along_m): the points in degrees and how far along the track (m) each row's station lies.
+    """
+    lat_a = np.asarray(lat, dtype=np.float64)
+    lon_a = np.asarray(lon, dtype=np.float64)
+    along = cumulative_distance_m(lat_a, lon_a)
+    if lat_a.size < 2 or not along[-1] > 0.0:
+        empty = np.zeros(0, dtype=np.float64)
+        return empty, empty, empty
+    idx = np.clip(np.searchsorted(along, np.arange(0.0, along[-1], _SIDE_STEP_M)), 1, lat_a.size - 1)
+    bearing = initial_bearing_deg(lat_a[idx - 1], lon_a[idx - 1], lat_a[idx], lon_a[idx])
+    rows = [
+        destination_point(lat_a[idx], lon_a[idx], bearing + math.copysign(90.0, off), abs(off))
+        for off in _SIDE_OFFSETS_M
+    ]
+    side_along = np.tile(along[idx], len(rows))
+    return np.concatenate([r[0] for r in rows]), np.concatenate([r[1] for r in rows]), side_along
+
+
+def _local_percentile(
+    at_m: np.ndarray, values: np.ndarray, along_m: np.ndarray, window_m: float, q: float
+) -> np.ndarray:
+    """The q-th percentile of values within window_m along the track, smoothed, at along_m (m).
+
+    values lie at_m metres along the track, in any order (points on it and beside it); NaN values are skipped. A
+    window without values takes its neighbours'; with no finite value at all the result is all zero.
+    """
+    at = np.asarray(at_m, dtype=np.float64)
+    vals = np.asarray(values, dtype=np.float64)
+    finite = np.isfinite(vals) & np.isfinite(at)
+    along = np.asarray(along_m, dtype=np.float64)
+    if not finite.any():
+        return np.zeros(along.shape, dtype=np.float64)
+    order = np.argsort(at[finite], kind="stable")
+    at_s = at[finite][order]
+    vals_s = vals[finite][order]
+    step = window_m / _LOCAL_GRID_PER_WINDOW
+    grid = np.arange(float(along.min()), float(along.max()) + step, step)
+    lo = np.searchsorted(at_s, grid - window_m / 2.0, side="left")
+    hi = np.searchsorted(at_s, grid + window_m / 2.0, side="right")
+    low = np.full(grid.shape, np.nan)
+    for k in np.flatnonzero(hi > lo):
+        low[k] = np.percentile(vals_s[lo[k] : hi[k]], q)
+    have = np.isfinite(low)
+    if not have.any():  # every value lies outside the track's extent
+        return np.full(along.shape, float(np.percentile(vals_s, q)))
+    low = np.interp(grid, grid[have], low[have])
+    smooth = gaussian_filter1d(low, sigma=_LOCAL_GRID_PER_WINDOW / 4.0, mode="nearest")
+    return np.interp(along, grid, smooth)
+
+
+def _bare_ground(track: Track, surface: np.ndarray, renderer: Renderer) -> np.ndarray | None:
+    """Bare-ground heights under google3d's photo mesh (renderer frame), or None without a ground model.
+
+    The mesh holds tree crowns and roofs; a terrain model does not, but it has its own vertical frame and errors.
+    The offset model -> mesh comes from where the mesh is lowest above the model: open ground, looked for on the
+    track and beside it (_side_points, for tracks under trees). Inside Switzerland the model is swisstopo's terrain
+    (swissALTI3D, about mean sea level) with one offset for the track, the 5th percentile of mesh - model (the
+    geoid height, 47 m near Zurich). Elsewhere it is Cesium World Terrain, whose error changes within a few hundred
+    metres: the 10th percentile within 300 m along the track. The line takes the lower of the mesh and the lined-up
+    model + 1 m: the mesh on open ground, the model under tree crowns and roofs.
+    """
+    from gpxflyover.render.cesium.providers import swisstopo_covers  # light module: no browser
+
+    margin = max(abs(off) for off in _SIDE_OFFSETS_M)
+    sources: list[GroundSource] = ["world"]
+    if swisstopo_covers(bbox(track.lat, track.lon, margin_m=margin)):
+        sources.insert(0, "swisstopo")
+    for source in sources:
+        sampled = renderer.sample_ground_heights(track.lat, track.lon, source)
+        if sampled is not None:
+            break
+    else:
+        return None
+    model = np.asarray(sampled, dtype=np.float64)
+    along = cumulative_distance_m(track.lat, track.lon)
+    at, gap = along, surface - model
+    side_lat, side_lon, side_along = _side_points(track.lat, track.lon)
+    side_model = renderer.sample_ground_heights(side_lat, side_lon, source) if side_lat.size else None
+    if side_model is not None:
+        side_surface = np.asarray(renderer.sample_heights(side_lat, side_lon), dtype=np.float64)
+        at = np.concatenate([at, side_along])
+        gap = np.concatenate([gap, side_surface - np.asarray(side_model, dtype=np.float64)])
+    finite = gap[np.isfinite(gap)]
+    if not finite.size:
+        return None
+    if source == "swisstopo":
+        offset = np.full(model.shape, float(np.percentile(finite, _SWISS_GROUND_PERCENTILE)))
+    else:
+        offset = _local_percentile(at, gap, along, _WORLD_GROUND_WINDOW_M, _WORLD_GROUND_PERCENTILE)
+    ground = np.fmin(surface, model + offset + _GROUND_TOLERANCE_M)
+    lowered = surface - ground
+    logger.info(
+        "google3d: the track follows the bare ground (%s terrain, %+.1f m to the photo mesh); lowered by up to "
+        "%.0f m under tree crowns and roofs",
+        source,
+        float(np.nanmedian(offset)),
+        float(np.nanmax(lowered)) if np.isfinite(lowered).any() else 0.0,
+    )
+    return ground
+
+
+def _flight_heights(ele: np.ndarray, t: np.ndarray, ground: np.ndarray) -> np.ndarray | None:
+    """Altitude "gps": the GPX altitudes in the renderer frame, never below the ground; None without altitudes.
+
+    The track is taken to start and end on the ground (take-off and landing): the offset ground - altitude over the
+    first and the last _GROUND_CONTACT_S (medians, placed at the middle of each), interpolated in time between them,
+    removes the altimeter's offset and drift and the geoid height.
+    """
+    ele_a = np.asarray(ele, dtype=np.float64)
+    if not ele_a.size or not np.all(np.isfinite(ele_a)):
+        return None
+    t_a = np.asarray(t, dtype=np.float64)
+    ground_a = np.asarray(ground, dtype=np.float64)
+    gap = ground_a - ele_a
+    first = t_a <= t_a[0] + _GROUND_CONTACT_S
+    last = t_a >= t_a[-1] - _GROUND_CONTACT_S
+    start, end = float(np.median(gap[first])), float(np.median(gap[last]))
+    t_start, t_end = float(np.median(t_a[first])), float(np.median(t_a[last]))
+    if t_end > t_start:
+        offset = np.interp(t_a, [t_start, t_end], [start, end])
+    else:  # a track shorter than the two windows: one offset
+        offset = np.full(t_a.shape, (start + end) / 2.0)
+    return np.fmax(ele_a + offset, ground_a)
+
+
+def build_scene(prepared: Prepared, renderer: Renderer, cfg: AppConfig) -> SceneSpec:
+    """Scene payload; heights come only from the renderer (renderer height frame).
+
+    The line, the marker and the photo pins follow the ground: the renderer's surface, which is bare ground for the
+    terrain providers; google3d's photo mesh holds tree crowns and roofs, so there the ground comes from a terrain
+    model lined up with the mesh (_bare_ground). track_style.altitude "gps" follows the GPX altitudes instead.
     """
     track = prepared.track
     surface = np.asarray(renderer.sample_heights(track.lat, track.lon), dtype=np.float64)
+    ground = surface
     if cfg.renderer.provider == "google3d":
-        smoothed = _canopy_smoothed(surface, track.lat, track.lon, track.segment)
-        change = np.abs(smoothed - surface)
-        change = change[np.isfinite(change)]
-        if change.size:
-            logger.debug("canopy smoothing changed track heights by up to %.2f m", float(change.max()))
-        surface = smoothed
+        bare = _bare_ground(track, surface, renderer)
+        if bare is None:
+            logger.warning(
+                "google3d: no bare-ground heights (outside Switzerland they need CESIUM_ION_TOKEN for Cesium World "
+                "Terrain); the track follows the photo mesh, over tree crowns and roofs"
+            )
+            bare = _canopy_smoothed(surface, track.lat, track.lon, track.segment)
+        ground = bare
+    line = ground
+    if cfg.track_style.altitude == "gps":
+        flight = _flight_heights(track.ele, track.t, ground)
+        if flight is None:
+            logger.warning("track_style.altitude is gps, but the GPX has no altitudes: the track follows the ground")
+        else:
+            line = flight
     labels = list(prepared.labels)
     label_heights = None
     if labels:
@@ -274,11 +423,11 @@ def build_scene(prepared: Prepared, renderer: Renderer, cfg: AppConfig) -> Scene
     photos = list(prepared.photos)
     photo_heights = None
     if photos:
-        photo_heights = surface[np.array([p.point_index for p in photos], dtype=np.intp)]
+        photo_heights = line[np.array([p.point_index for p in photos], dtype=np.intp)]
     return SceneSpec(
         lat=track.lat,
         lon=track.lon,
-        height_m=surface + cfg.renderer.track_offset_m,
+        height_m=line + cfg.renderer.track_offset_m,
         segment=track.segment,
         colors_rgba=track_colors(track, prepared.metrics, cfg.track_style.color_by),
         labels=labels,
@@ -369,8 +518,13 @@ def _camera_poses(
     scene_hash_value: str,
     reuse: bool,
     on_progress: _ProgressFn = None,
+    athlete_h: np.ndarray | None = None,
 ) -> list[CameraPose]:
-    """Poses for every frame. With paths: reuse camera.json when allowed, and write the plan there."""
+    """Poses for every frame. With paths: reuse camera.json when allowed, and write the plan there.
+
+    athlete_h: the marker's height per frame when the camera should aim at it rather than at the ground under it
+    (track_style.altitude "gps"); None aims at the surface.
+    """
     n_frames = prepared.timeline.n_frames
     if paths is not None and reuse:
         loaded = _load_camera(paths, scene_hash_value, n_frames)
@@ -387,7 +541,7 @@ def _camera_poses(
     shots = None
     if cfg.camera.mode == "auto":
         shots = make_shot_list(n_frames, fps, cfg.camera, heading, _hold_ranges(prepared.timeline))
-    poses = plan_camera(frames, cfg.camera, renderer.sample_heights, width, height, shots)
+    poses = plan_camera(frames, cfg.camera, renderer.sample_heights, width, height, shots, target_heights=athlete_h)
     _progress(on_progress, "camera", 1, 1)
 
     if paths is not None:
@@ -767,8 +921,11 @@ def _render_frames(
             scene = build_scene(prepared, renderer, cfg)
             renderer.load_scene(scene)
             _progress(on_progress, "scene", 1, 1)
-            poses = _camera_poses(paths, prepared, renderer, cfg, width, height, scene_hash_value, resume, on_progress)
             marker_h = np.interp(prepared.timeline.track_time_s, prepared.track.t, scene.height_m)
+            athlete_h = marker_h if cfg.track_style.altitude == "gps" else None
+            poses = _camera_poses(
+                paths, prepared, renderer, cfg, width, height, scene_hash_value, resume, on_progress, athlete_h
+            )
 
             already = n_frames - len(todo)
             for done, f in enumerate(todo, start=1):
@@ -826,8 +983,9 @@ def render_still(
         with factory(cfg, width, height, cfg.work_dir / "cache") as renderer:
             scene = build_scene(prepared, renderer, cfg)
             renderer.load_scene(scene)
-            poses = _camera_poses(None, prepared, renderer, cfg, width, height, "", False)
             marker_h = np.interp(prepared.timeline.track_time_s, prepared.track.t, scene.height_m)
+            athlete_h = marker_h if cfg.track_style.altitude == "gps" else None
+            poses = _camera_poses(None, prepared, renderer, cfg, width, height, "", False, None, athlete_h)
             renderer.render_frame(_frame_spec(prepared, f, poses, marker_h, lighting), frame_file)
         with Image.open(frame_file) as im:
             image = im.convert("RGB")

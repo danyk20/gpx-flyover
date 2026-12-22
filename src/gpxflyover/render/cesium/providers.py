@@ -32,6 +32,13 @@ class ProviderError(RuntimeError):
     """Raised when a tile provider cannot serve the request (WP-06)."""
 
 
+def swisstopo_covers(bbox: tuple[float, float, float, float]) -> bool:
+    """True if the bbox (min_lat, min_lon, max_lat, max_lon) in degrees lies inside SWISS_BBOX (swisstopo's data)."""
+    south, west, north, east = bbox
+    s, w, n, e = SWISS_BBOX
+    return south >= s and west >= w and north <= n and east <= e
+
+
 def check_coverage(provider: str, bbox: tuple[float, float, float, float]) -> None:
     """Raise ProviderError if the provider cannot serve the bbox (swisstopo outside SWISS_BBOX).
 
@@ -39,11 +46,7 @@ def check_coverage(provider: str, bbox: tuple[float, float, float, float]) -> No
     """
     if provider not in ("cesium", "swisstopo", "google3d"):
         raise ValueError(f"unknown render provider {provider!r}")
-    if provider != "swisstopo":
-        return
-    south, west, north, east = bbox
-    s, w, n, e = SWISS_BBOX
-    if south < s or west < w or north > n or east > e:
+    if provider == "swisstopo" and not swisstopo_covers(bbox):
         raise ProviderError("track is outside Switzerland; use --provider cesium or google3d")
 
 
@@ -80,6 +83,8 @@ def build_init_config(
     google_key = None
     if provider == "google3d" and renderer.google_tiles_via == "key":
         google_key = _require(values, "GOOGLE_MAPS_API_KEY")
+        # optional here: only for bare-ground track heights from Cesium World Terrain (the tiles use the key)
+        ion_token = (values.get("CESIUM_ION_TOKEN") or "").strip() or None
     return {
         "provider": provider,
         "ionToken": ion_token,

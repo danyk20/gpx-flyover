@@ -313,3 +313,18 @@ Updated by the orchestrator after each dispatch and gate. Status: `todo` · `run
   (4.4 ms on an M2), which failed CI on `fcbce1a` and `7b989ce`. The budgets of WP-10, WP-11 and WP-16 still hold
   on a developer machine; where `CI` is set they are 3 times larger (`time_budget_ms` in `tests/conftest.py`), and
   each test times the fastest of three passes (`mean_call_ms`). A minimap slowed by 11 ms per frame still fails.
+* Track on the ground (google3d): the line followed the photo mesh, which holds tree crowns; `_canopy_smoothed` then
+  kept it on the canopy. On the demo run 77 % of the track lies more than 5 m under the mesh (crowns: median 20 m,
+  p90 30 m above swisstopo's ground + geoid), so the line ran a median 20 m up. Cesium World Terrain is no bare
+  ground there either: −11 to +22 m against swisstopo + 47.07 m, median +8 m. The line now takes `min(mesh, model +
+  offset + 1 m)` (`_bare_ground`): swisstopo's terrain inside Switzerland with one offset per track, the 5th
+  percentile of mesh − model on the track and at points 60 and 150 m to each side every 150 m (an all-forest track
+  would otherwise come out 6–9 m high); elsewhere World Terrain with the 10th percentile within 300 m along the
+  track; without either, canopy smoothing and a warning. On the demo heights: open ground +0.16 m median, under
+  trees +1.0 m (World Terrain, track points only: ±0 and +4.9 m). Google 3D check (one session through ion, 41 s
+  with 6 frames at the stored poses of the standard run): the line on the forest floor, its hidden part faded in
+  its speed colours (`FADED_COLOR_FS`, was one flat accent), "© swisstopo" in the credits. `track_style.altitude:
+  gps` (flights): the GPS altitude plus an offset that is the median of ground − altitude over the first and the
+  last 20 s, interpolated in time, never below the ground; the camera aims at those heights (`plan_camera(…,
+  target_heights)`); cleaning allows climbs and sinks of 60 m/s. The new key changes every scene hash, so older runs render
+  again.

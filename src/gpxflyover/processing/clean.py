@@ -23,6 +23,7 @@ MAX_SPEED_MPS: dict[str, float] = {"running": 12.0, "walking": 4.0, "hiking": 4.
 _SPIKE_LEG_M = 200.0  # a spike needs both legs longer than this
 _SPIKE_DETOUR_RATIO = 0.25  # d(prev, next) below this fraction of the two legs
 _ELE_MAX_RATE_MPS = 10.0  # elevation changes faster than this are treated as sensor errors
+_FLIGHT_ELE_MAX_RATE_MPS = 60.0  # the same for flights: spiral dives, even free fall, still pass
 _MIN_TIMED_FRACTION = 0.5
 
 
@@ -118,8 +119,12 @@ def _decimate_index(lat: np.ndarray, lon: np.ndarray, max_points: int) -> np.nda
     return np.unique(np.concatenate([[0, n - 1], hits]).astype(np.int64))
 
 
-def clean_track(raw: RawTrack, max_points: int = 20_000) -> Track:
-    """Validate, sort, de-duplicate, drop outliers, fill elevation gaps, decimate; see WP-07."""
+def clean_track(raw: RawTrack, max_points: int = 20_000, flight: bool = False) -> Track:
+    """Validate, sort, de-duplicate, drop outliers, fill elevation gaps, decimate; see WP-07.
+
+    flight: the elevation is the track's height in the air (track_style.altitude "gps"), so it may change up to
+    60 m/s instead of 10 m/s before a change counts as a sensor error.
+    """
     if max_points < 2:
         raise ValueError(f"max_points must be >= 2, got {max_points}")
     points = raw.points
@@ -197,14 +202,13 @@ def clean_track(raw: RawTrack, max_points: int = 20_000) -> Track:
     if np.isfinite(ele).any():
         with np.errstate(invalid="ignore", divide="ignore"):
             rate = np.abs(np.diff(ele)) / np.diff(t)
-        bad_steps = np.flatnonzero(rate > _ELE_MAX_RATE_MPS)
+        max_rate = _FLIGHT_ELE_MAX_RATE_MPS if flight else _ELE_MAX_RATE_MPS
+        bad_steps = np.flatnonzero(rate > max_rate)
         mark = np.zeros(ele.shape[0], dtype=bool)
         mark[bad_steps] = True
         mark[bad_steps + 1] = True
         if mark.any():
-            logger.info(
-                "track cleaning: %d elevation values set to gaps (> %.0f m/s)", int(mark.sum()), _ELE_MAX_RATE_MPS
-            )
+            logger.info("track cleaning: %d elevation values set to gaps (> %.0f m/s)", int(mark.sum()), max_rate)
         ele[mark] = np.nan
         ele = fill_nan_linear(ele)
 

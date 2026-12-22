@@ -85,8 +85,9 @@ MAX_SPEED_MPS: dict[str, float] = {"running": 12.0, "walking": 4.0, "hiking": 4.
 
 def activity_key(activity_type: str | None) -> str:
     """Map a GPX <type> ("trail_running", "road_biking", "Hiking", None …) to a key of the tables above."""
-def clean_track(raw: RawTrack, max_points: int = 20_000) -> Track:
-    """Validate, sort, de-duplicate, drop outliers, fill elevation gaps, decimate; see WP-07."""
+def clean_track(raw: RawTrack, max_points: int = 20_000, flight: bool = False) -> Track:
+    """Validate, sort, de-duplicate, drop outliers, fill elevation gaps, decimate; see WP-07.
+    Elevation changes faster than 10 m/s are sensor errors; 60 m/s with flight (track_style.altitude "gps")."""
 ```
 
 ## `processing/metrics.py` — WP-07
@@ -160,8 +161,9 @@ def enforce_clearance(cam_lat: np.ndarray, cam_lon: np.ndarray, cam_h: np.ndarra
                       min_clearance_m: float, fps: int, stride: int = 1) -> np.ndarray:
     """Camera heights raised (smoothly, never lowered) to stay min_clearance_m above the surface."""
 def plan_camera(frames: list[FrameState], cfg: CameraConfig, sampler: HeightSampler, width: int, height: int,
-                shots: list[Shot] | None = None) -> list[CameraPose]:
-    """Per-frame camera poses: shots -> blended rigs -> positions -> clearance -> occlusion -> look angles."""
+                shots: list[Shot] | None = None, target_heights: np.ndarray | None = None) -> list[CameraPose]:
+    """Per-frame camera poses: shots -> blended rigs -> positions -> clearance -> occlusion -> look angles.
+    The camera aims at the sampled surface + 2 m, or at target_heights (one per frame, smoothed) for flights."""
 ```
 
 ## `camera/director.py` — WP-15
@@ -272,6 +274,8 @@ REFERENCE_SHORT_SIDE_PX = 1080
 
 class ProviderError(RuntimeError): ...
 
+def swisstopo_covers(bbox: tuple[float, float, float, float]) -> bool:
+    """True if the bbox lies inside SWISS_BBOX (swisstopo's data)."""
 def check_coverage(provider: str, bbox: tuple[float, float, float, float]) -> None:
     """Raise ProviderError if the provider cannot serve the bbox (swisstopo outside SWISS_BBOX)."""
 def build_init_config(renderer: RendererConfig, lighting: LightingConfig, track_style: TrackStyleConfig,
@@ -292,7 +296,7 @@ class CesiumRenderer(Renderer):
     def __init__(self, renderer: RendererConfig, lighting: LightingConfig, track_style: TrackStyleConfig,
                  width: int, height: int, cache_dir: Path, jpeg_quality: int = 92) -> None: ...
     def webgl_info(self) -> dict[str, str]: ...  # {"vendor", "renderer", "cesiumVersion"} after open()
-    # implements open, close, sample_heights, load_scene, render_frame, attribution
+    # implements open, close, sample_heights, sample_ground_heights, load_scene, render_frame, attribution
 ```
 
 ## `hud/units.py` — WP-04
@@ -485,6 +489,9 @@ def prepare(gpx_path: Path, cfg: AppConfig, *, fetch_labels: bool = True) -> Pre
 def lighting_utc(state: FrameState, cfg: LightingConfig, tz: tzinfo | None,
                  start_utc: datetime | None) -> datetime | None:
 def build_scene(prepared: Prepared, renderer: Renderer, cfg: AppConfig) -> SceneSpec:
+    # line heights: the renderer's surface (bare ground for cesium and swisstopo); google3d: a bare-ground model
+    # lined up with the photo mesh on open ground (swisstopo inside Switzerland, else Cesium World Terrain, else
+    # the canopy-smoothed mesh with a warning); track_style.altitude "gps": the GPX altitude (_flight_heights)
 def make_renderer(cfg: AppConfig, width: int, height: int, cache_dir: Path) -> Renderer:
 def render(gpx_path: Path, out_path: Path, cfg: AppConfig, *, renderer_factory: RendererFactory | None = None,
            resume: bool = True, clean_frames: bool = False,
